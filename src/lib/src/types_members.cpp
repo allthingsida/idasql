@@ -280,16 +280,7 @@ int get_type_ordinal_by_name(til_t* ti, const char* type_name) {
     return (ord != 0) ? static_cast<int>(ord) : -1;
 }
 
-void classify_member_type(const tinfo_t& mtype, til_t* ti,
-                          bool& is_struct, bool& is_union, bool& is_enum,
-                          bool& is_ptr, bool& is_array, int& type_ordinal) {
-    is_struct = false;
-    is_union = false;
-    is_enum = false;
-    is_ptr = mtype.is_ptr();
-    is_array = mtype.is_array();
-    type_ordinal = -1;
-
+int get_member_type_ordinal(const tinfo_t& mtype, til_t* ti) {
     tinfo_t base_type = mtype;
     if (mtype.is_ptr()) {
         base_type = mtype.get_pointed_object();
@@ -297,14 +288,11 @@ void classify_member_type(const tinfo_t& mtype, til_t* ti,
         base_type = mtype.get_array_element();
     }
 
-    is_struct = base_type.is_struct();
-    is_union = base_type.is_union();
-    is_enum = base_type.is_enum();
-
     qstring type_name;
     if (base_type.get_type_name(&type_name) && !type_name.empty()) {
-        type_ordinal = get_type_ordinal_by_name(ti, type_name.c_str());
+        return get_type_ordinal_by_name(ti, type_name.c_str());
     }
+    return -1;
 }
 
 void collect_members(std::vector<MemberEntry>& rows) {
@@ -345,9 +333,8 @@ void collect_members(std::vector<MemberEntry>& rows) {
                         m.type.print(&type_str);
                         entry.member_type = type_str.c_str();
 
-                        classify_member_type(m.type, ti,
-                            entry.mt_is_struct, entry.mt_is_union, entry.mt_is_enum,
-                            entry.mt_is_ptr, entry.mt_is_array, entry.member_type_ordinal);
+                        entry.facts = type_facts::describe_type(m.type);
+                        entry.member_type_ordinal = get_member_type_ordinal(m.type, ti);
 
                         rows.push_back(std::move(entry));
                     }
@@ -375,6 +362,7 @@ MembersInTypeIterator::MembersInTypeIterator(uint32_t ordinal) : type_ordinal_(o
 
 bool MembersInTypeIterator::next() {
     if (!has_data_) return false;
+    facts_.reset();
     ++idx_;
     valid_ = (idx_ >= 0 && static_cast<size_t>(idx_) < udt_.size());
     return valid_;
@@ -408,23 +396,13 @@ void MembersInTypeIterator::column(xsql::FunctionContext& ctx, int col) {
         case 9: ctx.result_int(m.is_bitfield() ? 1 : 0); break;
         case 10: ctx.result_int(m.is_baseclass() ? 1 : 0); break;
         case 11: ctx.result_text(m.cmt.c_str()); break;
-        case 12: case 13: case 14: case 15: case 16: case 17: {
-            bool mt_is_struct, mt_is_union, mt_is_enum, mt_is_ptr, mt_is_array;
-            int mt_ordinal;
-            classify_member_type(m.type, get_idati(),
-                mt_is_struct, mt_is_union, mt_is_enum,
-                mt_is_ptr, mt_is_array, mt_ordinal);
-            switch (col) {
-                case 12: ctx.result_int(mt_is_struct ? 1 : 0); break;
-                case 13: ctx.result_int(mt_is_union ? 1 : 0); break;
-                case 14: ctx.result_int(mt_is_enum ? 1 : 0); break;
-                case 15: ctx.result_int(mt_is_ptr ? 1 : 0); break;
-                case 16: ctx.result_int(mt_is_array ? 1 : 0); break;
-                case 17: ctx.result_int(mt_ordinal); break;
-            }
+        case 12: ctx.result_int(get_member_type_ordinal(m.type, get_idati())); break;
+        case 13: ctx.result_int(m.is_gap() ? 1 : 0); break;
+        case 14: case 15: case 16: case 17:
+        case 18: case 19: case 20: case 21:
+            if (!facts_) facts_ = type_facts::describe_type(m.type);
+            type_facts::emit_type_fact(ctx, *facts_, col - 14);
             break;
-        }
-        case 18: ctx.result_int(m.is_gap() ? 1 : 0); break;
         default: ctx.result_null(); break;
     }
 }
@@ -476,14 +454,13 @@ bool build_member_entry(uint32_t ordinal, int member_index, MemberEntry& entry) 
     m.type.print(&type_str);
     entry.member_type = type_str.c_str();
 
-    classify_member_type(m.type, ti,
-        entry.mt_is_struct, entry.mt_is_union, entry.mt_is_enum,
-        entry.mt_is_ptr, entry.mt_is_array, entry.member_type_ordinal);
+    entry.facts = type_facts::describe_type(m.type);
+    entry.member_type_ordinal = get_member_type_ordinal(m.type, ti);
     return true;
 }
 
 CachedTableDef<MemberEntry> define_types_members() {
-    return cached_table<MemberEntry>("types_members")
+    auto builder = cached_table<MemberEntry>("types_members")
         .no_shared_cache()
         .estimate_rows([]() -> size_t {
             til_t* ti = get_idati();
@@ -643,9 +620,8 @@ CachedTableDef<MemberEntry> define_types_members() {
                     row.member_type = tinfo_to_string(new_type);
                     row.size_bits = static_cast<int64_t>(type_size_bits(new_type));
                     row.size = row.size_bits / 8;
-                    classify_member_type(new_type, get_idati(),
-                        row.mt_is_struct, row.mt_is_union, row.mt_is_enum,
-                        row.mt_is_ptr, row.mt_is_array, row.member_type_ordinal);
+                    row.facts = type_facts::describe_type(new_type);
+                    row.member_type_ordinal = get_member_type_ordinal(new_type, get_idati());
                 } else {
                     xsql::set_vtab_error("types_members: failed to set member_type (" +
                                           member_context(row) + ", code=" + type_error_text(code) + ")");
@@ -688,27 +664,15 @@ CachedTableDef<MemberEntry> define_types_members() {
                                           ", code=" + type_error_text(code) + ")");
                 return ok;
             })
-        .column_int("mt_is_struct", [](const MemberEntry& row) -> int {
-            return row.mt_is_struct ? 1 : 0;
-        })
-        .column_int("mt_is_union", [](const MemberEntry& row) -> int {
-            return row.mt_is_union ? 1 : 0;
-        })
-        .column_int("mt_is_enum", [](const MemberEntry& row) -> int {
-            return row.mt_is_enum ? 1 : 0;
-        })
-        .column_int("mt_is_ptr", [](const MemberEntry& row) -> int {
-            return row.mt_is_ptr ? 1 : 0;
-        })
-        .column_int("mt_is_array", [](const MemberEntry& row) -> int {
-            return row.mt_is_array ? 1 : 0;
-        })
         .column_int("member_type_ordinal", [](const MemberEntry& row) -> int {
             return row.member_type_ordinal;
         })
         .column_int("is_gap", [](const MemberEntry& row) -> int {
             return row.is_gap ? 1 : 0;
-        })
+        });
+    type_facts::append_type_facts_columns(builder, "mt_",
+        [](const MemberEntry& row) -> const type_facts::TypeFacts& { return row.facts; });
+    return builder
         .deletable([](MemberEntry& row) -> bool {
             TypeMemberRef ref(row.type_ordinal);
             std::string error;

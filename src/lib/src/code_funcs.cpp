@@ -58,7 +58,7 @@ static void invalidate_callers(ea_t callee) {
 }
 
 CachedTableDef<FuncRow> define_funcs() {
-  return cached_table<FuncRow>("funcs")
+  auto builder = cached_table<FuncRow>("funcs")
       .no_shared_cache()
       .estimate_rows([]() -> size_t { return get_func_qty(); })
       .row_count([]() -> size_t { return get_func_qty(); })
@@ -152,6 +152,8 @@ CachedTableDef<FuncRow> define_funcs() {
               ok = apply_cdecl(nullptr, row.start_ea, new_decl, 0);
             }
             if (ok) {
+              row.fi_computed = false;
+              row.return_facts.reset();
               decompiler::invalidate_decompiler_cache(row.start_ea);
               invalidate_callers(row.start_ea);
             }
@@ -225,23 +227,6 @@ CachedTableDef<FuncRow> define_funcs() {
                      row.fi.rettype.print(&ret_str);
                      return ret_str.c_str();
                    })
-      .column_int("return_is_ptr",
-                  [](const FuncRow &row) -> int {
-                    return row.ensure_fi() && row.fi.rettype.is_ptr() ? 1 : 0;
-                  })
-      .column_int("return_is_int",
-                  [](const FuncRow &row) -> int {
-                    return row.ensure_fi() && row.fi.rettype.is_int() ? 1 : 0;
-                  })
-      .column_int("return_is_integral",
-                  [](const FuncRow &row) -> int {
-                    return row.ensure_fi() && row.fi.rettype.is_integral() ? 1
-                                                                           : 0;
-                  })
-      .column_int("return_is_void",
-                  [](const FuncRow &row) -> int {
-                    return row.ensure_fi() && row.fi.rettype.is_void() ? 1 : 0;
-                  })
       .column_int("arg_count",
                   [](const FuncRow &row) -> int {
                     if (!row.ensure_fi())
@@ -378,8 +363,10 @@ CachedTableDef<FuncRow> define_funcs() {
 
         idasql_auto_wait();
         return true;
-      })
-      .build();
+      });
+  type_facts::append_type_facts_columns(builder, "return_", [](const FuncRow& row)
+      -> const type_facts::TypeFacts& { return row.ensure_return_facts(); });
+  return builder.build();
 }
 
 namespace {

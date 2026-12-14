@@ -14,6 +14,8 @@ add_library(idasql STATIC
     src/core_common.cpp
     src/core_registry.cpp
     src/code_funcs.cpp
+    src/code_func_params.cpp
+    src/type_facts.cpp
     src/code_blocks.cpp
     src/code_operand_repr.cpp
     src/code_instructions.cpp

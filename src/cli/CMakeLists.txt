@@ -36,7 +36,8 @@ endif()
 xsql_add_versioninfo(idasql_cli
     FILETYPE          VFT_APP
     DESCRIPTION       "idasql command-line interface for IDA databases"
-    ORIGINAL_FILENAME "idasql.exe")
+    ORIGINAL_FILENAME "idasql.exe"
+    ICON              "${CMAKE_CURRENT_SOURCE_DIR}/res/idasql.ico")
 
 if(MSVC)
     target_compile_options(idasql_cli PRIVATE /bigobj)

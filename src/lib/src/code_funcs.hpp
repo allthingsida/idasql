@@ -7,6 +7,7 @@
 #pragma once
 
 #include "core_common.hpp"
+#include "type_facts.hpp"
 
 namespace idasql {
 namespace code {
@@ -23,6 +24,14 @@ struct FuncRow {
   mutable func_type_data_t fi;
   mutable bool fi_valid = false;
   mutable bool fi_computed = false;
+
+  mutable std::optional<type_facts::TypeFacts> return_facts;
+
+  inline const type_facts::TypeFacts& ensure_return_facts() const {
+    if (!return_facts)
+      return_facts = type_facts::describe_type(ensure_fi() ? fi.rettype : tinfo_t{});
+    return *return_facts;
+  }
 
   inline bool ensure_fi() const;
 };

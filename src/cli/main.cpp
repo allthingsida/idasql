@@ -40,6 +40,7 @@
 #include "../common/remote_commands.hpp"
 #include <idasql/autostart_pin.hpp>
 #include "../common/json_utils.hpp"
+#include "../common/query_log.hpp"
 #include "../common/sql_script.hpp"
 #include "../common/binary_query.hpp"
 
@@ -58,11 +59,37 @@ namespace {
     std::unique_ptr<idasql::IDAMCPServer> g_mcp_server;
 #endif
     std::unique_ptr<idasql::IDAHTTPServer> g_repl_http_server;
+    idasql::cli::QueryLogger g_query_logger;
+}
+
+static xsql::ScriptResult run_logged_sql_script(
+    idasql::Database& db,
+    std::string_view source,
+    const std::string& sql,
+    const xsql::ScriptOptions& options) {
+    g_query_logger.log_start(source, sql);
+    auto result = idasql::run_sql_script(db, sql, options);
+    g_query_logger.log_finish(source, sql, result);
+    return result;
+}
+
+static xsql::ScriptResult run_logged_sql_script(
+    idasql::Database& db,
+    std::string_view source,
+    const std::string& sql) {
+    g_query_logger.log_start(source, sql);
+    auto result = idasql::run_sql_script(db, sql);
+    g_query_logger.log_finish(source, sql, result);
+    return result;
 }
 
 extern "C" void signal_handler(int sig) {
-    (void)sig;
     g_quit_requested.store(true);
+#ifdef _WIN32
+    std::signal(sig, signal_handler);
+#else
+    (void)sig;
+#endif
 }
 
 struct TablePrinter {
@@ -189,7 +216,8 @@ static void print_script_result_tables(const xsql::ScriptResult& script_result) 
 }
 
 static std::string query_result_to_json(
-    idasql::Database& db, const std::string& sql, const xsql::ScriptOptions& options);
+    idasql::Database& db, std::string_view source,
+    const std::string& sql, const xsql::ScriptOptions& options);
 
 static void run_repl(idasql::Database& db) {
     std::string line;
@@ -256,7 +284,7 @@ static void run_repl(idasql::Database& db) {
                     idasql::autostart::load().mcp, req_port, addr);
 
                 idasql::QueryCallback sql_cb = [&db](const std::string& sql) -> std::string {
-                    auto result = idasql::run_sql_script(db, sql);
+                    auto result = run_logged_sql_script(db, "mcp", sql);
                     return xsql::script_result_to_text(result);
                 };
 
@@ -332,8 +360,8 @@ static void run_repl(idasql::Database& db) {
 
                 idasql::HTTPQueryCallback sql_cb =
                     [&db](const std::string& sql, const xsql::ScriptOptions& options) {
-                        return idasql::run_sql_script(
-                            db, sql, idasql::with_default_timeout(options));
+                        return run_logged_sql_script(
+                            db, "http", sql, idasql::with_default_timeout(options));
                     };
 
                 int port = g_repl_http_server->start(req_port, sql_cb, addr, true, auth_token);
@@ -407,7 +435,7 @@ static void run_repl(idasql::Database& db) {
         size_t last = line.length() - 1;
         while (last > 0 && (line[last] == ' ' || line[last] == '\t')) last--;
         if (line[last] == ';') {
-            auto script_result = idasql::run_sql_script(db, query);
+            auto script_result = run_logged_sql_script(db, "repl", query);
             print_script_result_tables(script_result);
             query.clear();
         }
@@ -463,23 +491,27 @@ static bool execute_file(idasql::Database& db, const char* path) {
     std::stringstream buffer;
     buffer << file.rdbuf();
 
-    auto script_result = idasql::run_sql_script(db, buffer.str());
+    auto script_result = run_logged_sql_script(db, "file", buffer.str());
     print_script_result_tables(script_result);
     return script_result.success;
 }
 
-static xsql::thinclient::server* g_http_server = nullptr;
 static std::atomic<bool> g_http_stop_requested{false};
 static std::atomic<int> g_close_request{0};
 static std::atomic<std::uint64_t> g_http_cancel_epoch{0};
 
-static void http_signal_handler(int) {
+extern "C" void http_signal_handler(int sig) {
     g_http_cancel_epoch.fetch_add(1);
     g_http_stop_requested.store(true);
-    if (g_http_server) g_http_server->stop();
+#ifdef _WIN32
+    std::signal(sig, http_signal_handler);
+#else
+    (void)sig;
+#endif
 }
 
 struct HttpPendingCommand {
+    std::string source = "http";
     std::string sql;
     xsql::ScriptOptions options;
     std::shared_ptr<std::atomic<std::uint64_t>> cancel_cell;
@@ -525,12 +557,14 @@ static void http_apply_request_timeout(const httplib::Request& req, xsql::Script
 
 static std::string http_queue_and_wait(
     const std::string& sql, const xsql::ScriptOptions& options = {},
-    std::shared_ptr<std::atomic<std::uint64_t>> cancel_cell = {}) {
+    std::shared_ptr<std::atomic<std::uint64_t>> cancel_cell = {},
+    std::string source = "http") {
     if (!g_http_running.load()) {
         return xsql::json{{"success", false}, {"error", "Server not running"}}.dump();
     }
 
     auto cmd = std::make_shared<HttpPendingCommand>();
+    cmd->source = std::move(source);
     cmd->sql = sql;
     cmd->options = options;
     cmd->cancel_cell = std::move(cancel_cell);
@@ -603,8 +637,9 @@ static std::string http_queue_and_wait(
 }
 
 static std::string query_result_to_json(
-    idasql::Database& db, const std::string& sql, const xsql::ScriptOptions& options) {
-    auto result = idasql::run_sql_script(db, sql, idasql::with_default_timeout(options));
+    idasql::Database& db, std::string_view source,
+    const std::string& sql, const xsql::ScriptOptions& options) {
+    auto result = run_logged_sql_script(db, source, sql, idasql::with_default_timeout(options));
     return xsql::script_result_to_json(result, options.include_sql);
 }
 
@@ -764,7 +799,7 @@ static int run_http_mode(idasql::Database& db, int port, const std::string& bind
                     return;
                 }
             }
-            std::string result = http_queue_and_wait("SELECT COUNT(*) FROM funcs");
+            std::string result = http_queue_and_wait("SELECT COUNT(*) FROM funcs", {}, {}, "http/status");
             try {
                 auto j = xsql::json::parse(result);
                 if (j.value("success", false) && j.contains("results")
@@ -803,7 +838,6 @@ static int run_http_mode(idasql::Database& db, int port, const std::string& bind
     };
 
     xsql::thinclient::server http_server(cfg);
-    g_http_server = &http_server;
     g_http_running.store(true);
     g_http_stop_requested.store(false);
     g_http_cancel_epoch.store(0);
@@ -822,7 +856,6 @@ static int run_http_mode(idasql::Database& db, int port, const std::string& bind
                   << cfg.bind_address << ":" << port
                   << " (port in use or bind refused).\n";
         g_http_running.store(false);
-        g_http_server = nullptr;
         std::signal(SIGINT, old_handler);
 #ifdef _WIN32
         std::signal(SIGBREAK, old_break_handler);
@@ -861,7 +894,7 @@ static int run_http_mode(idasql::Database& db, int port, const std::string& bind
             const bool should_execute = http_start_command(*cmd);
 
             if (should_execute) {
-                std::string result = query_result_to_json(db, cmd->sql, cmd->options);
+                std::string result = query_result_to_json(db, cmd->source, cmd->sql, cmd->options);
                 {
                     std::lock_guard<std::mutex> lock(cmd->done_mutex);
                     cmd->result = std::move(result);
@@ -903,8 +936,8 @@ static int run_http_mode(idasql::Database& db, int port, const std::string& bind
 #else
     std::signal(SIGTERM, old_term_handler);
 #endif
-    g_http_server = nullptr;
     std::cout << "\nHTTP server stopped.\n";
+    std::cout.flush();
     return 0;
 }
 
@@ -975,6 +1008,9 @@ static void print_usage() {
                  "mode only)\n"
               << "  --bind <addr>        Bind address for HTTP/MCP server (default: "
                  "127.0.0.1)\n"
+              << "  -v, --verbose        Log all SQL query requests to stdout\n"
+              << "  --log-file <file>    Append human-readable SQL query logs to <file>\n"
+              << "  --json-logfile <f>   Append JSONL SQL query logs to <f>\n"
 #ifdef IDASQL_HAS_MCP
               << "  --mcp [port]         Start MCP server (default: random port, use "
                  "in -i mode)\n"
@@ -1031,6 +1067,9 @@ int main(int argc, char* argv[]) {
     std::string export_tables = "*";
     std::string auth_token;
     std::string bind_addr;
+    bool verbose = false;
+    std::string log_file;
+    std::string json_log_file;
     bool interactive = false;
     bool write_mode = false;
     bool http_mode = false;
@@ -1082,6 +1121,32 @@ int main(int argc, char* argv[]) {
 #endif
         } else if (strcmp(argv[i], "--bind") == 0 && i + 1 < argc) {
             bind_addr = argv[++i];
+        } else if (strcmp(argv[i], "-v") == 0 || strcmp(argv[i], "--verbose") == 0) {
+            verbose = true;
+        } else if (strcmp(argv[i], "--log-file") == 0) {
+            if (i + 1 >= argc || argv[i + 1][0] == '\0') {
+                std::cerr << "Error: --log-file requires a file path\n";
+                return 1;
+            }
+            log_file = argv[++i];
+        } else if (strncmp(argv[i], "--log-file=", 11) == 0) {
+            log_file = argv[i] + 11;
+            if (log_file.empty()) {
+                std::cerr << "Error: --log-file requires a file path\n";
+                return 1;
+            }
+        } else if (strcmp(argv[i], "--json-logfile") == 0) {
+            if (i + 1 >= argc || argv[i + 1][0] == '\0') {
+                std::cerr << "Error: --json-logfile requires a file path\n";
+                return 1;
+            }
+            json_log_file = argv[++i];
+        } else if (strncmp(argv[i], "--json-logfile=", 15) == 0) {
+            json_log_file = argv[i] + 15;
+            if (json_log_file.empty()) {
+                std::cerr << "Error: --json-logfile requires a file path\n";
+                return 1;
+            }
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             continue;
         } else {
@@ -1106,6 +1171,14 @@ int main(int argc, char* argv[]) {
         std::cerr << "\n\n";
         print_usage();
         return 1;
+    }
+
+    if (verbose || !log_file.empty() || !json_log_file.empty()) {
+        std::string log_err;
+        if (!g_query_logger.configure(verbose, log_file, json_log_file, log_err)) {
+            std::cerr << "Error: " << log_err << "\n";
+            return 1;
+        }
     }
 
     route_ida_runtime_stdout_to_stderr();
@@ -1148,15 +1221,30 @@ int main(int argc, char* argv[]) {
         const int close = g_close_request.load();
         if (close == 2) {
             std::cerr << "Closed without saving.\n";
+            std::cerr.flush();
             return;
         }
         if (!write_mode && close != 1)
             return;
-        if (save_database()) {
+        auto prev_int = std::signal(SIGINT, SIG_IGN);
+#ifdef _WIN32
+        auto prev_brk = std::signal(SIGBREAK, SIG_IGN);
+#else
+        auto prev_term = std::signal(SIGTERM, SIG_IGN);
+#endif
+        const bool saved = save_database();
+        std::signal(SIGINT, prev_int);
+#ifdef _WIN32
+        std::signal(SIGBREAK, prev_brk);
+#else
+        std::signal(SIGTERM, prev_term);
+#endif
+        if (saved) {
             std::cerr << "Database saved.\n";
         } else {
             std::cerr << "Warning: Failed to save database.\n";
         }
+        std::cerr.flush();
     };
 
     if (http_mode) {
@@ -1169,6 +1257,9 @@ int main(int argc, char* argv[]) {
         int http_result = run_http_mode(db, http_port, bind_addr, auth_token);
         idasql::ui_actions::set_quit_handler(nullptr);
         save_if_requested();
+        g_query_logger.close();
+        std::cout.flush();
+        std::cerr.flush();
         db.close();
         return http_result;
     }
@@ -1176,7 +1267,7 @@ int main(int argc, char* argv[]) {
 #ifdef IDASQL_HAS_MCP
     if (mcp_mode) {
         idasql::QueryCallback sql_cb = [&db](const std::string& sql) -> std::string {
-            auto result = idasql::run_sql_script(db, sql);
+            auto result = run_logged_sql_script(db, "mcp", sql);
             return xsql::script_result_to_text(result);
         };
 
@@ -1215,7 +1306,11 @@ int main(int argc, char* argv[]) {
 
         std::signal(SIGINT, SIG_DFL);
         std::cout << "\nMCP server stopped.\n";
+        std::cout.flush();
         save_if_requested();
+        g_query_logger.close();
+        std::cout.flush();
+        std::cerr.flush();
         db.close();
         return 0;
     }
@@ -1234,7 +1329,7 @@ int main(int argc, char* argv[]) {
             result = 1;
         }
     } else if (!query.empty()) {
-        auto query_result = idasql::run_sql_script(db, query);
+        auto query_result = run_logged_sql_script(db, "cli", query);
         print_script_result_tables(query_result);
         if (!query_result.success) {
             result = 1;
@@ -1248,6 +1343,7 @@ int main(int argc, char* argv[]) {
     }
 
     save_if_requested();
+    g_query_logger.close();
 
     std::cout.flush();
     std::cerr.flush();

@@ -998,8 +998,10 @@ void collect_all_ctree_labels(std::vector<CtreeLabelInfo>& rows) {
     }
 }
 
-call_args_collector_t::call_args_collector_t(std::vector<CallArgInfo>& args_, cfunc_t* cfunc_, ea_t func_addr_)
-    : ctree_parentee_t(false), args(args_), cfunc(cfunc_), func_addr(func_addr_), next_id(0) {}
+call_args_collector_t::call_args_collector_t(std::vector<CallArgInfo>& args_, cfunc_t* cfunc_, ea_t func_addr_,
+                                           bool render_arg_text_)
+    : ctree_parentee_t(false), args(args_), cfunc(cfunc_), func_addr(func_addr_), next_id(0),
+      render_arg_text(render_arg_text_) {}
 
 int idaapi call_args_collector_t::visit_insn(cinsn_t* insn) {
     item_ids[insn] = next_id++;
@@ -1057,6 +1059,12 @@ void call_args_collector_t::finalize() {
             ai.arg_idx = static_cast<int>(i);
             ai.arg_item_id = arg_it->second;
             ai.arg_op = get_full_ctype_name(arg.op);
+            if (render_arg_text) {
+                qstring text;
+                arg.print1(&text, cfunc);
+                tag_remove(&text);
+                ai.arg_text = text.c_str();
+            }
 
             switch (arg.op) {
                 case cot_var:
@@ -1094,7 +1102,7 @@ void call_args_collector_t::finalize() {
     }
 }
 
-bool collect_call_args(std::vector<CallArgInfo>& args, ea_t func_addr) {
+bool collect_call_args(std::vector<CallArgInfo>& args, ea_t func_addr, bool render_arg_text) {
     args.clear();
 
     if (!hexrays_available()) return false;
@@ -1107,7 +1115,7 @@ bool collect_call_args(std::vector<CallArgInfo>& args, ea_t func_addr) {
     cfuncptr_t cfunc = decompile_for_read(f_start, &hf);
     if (!cfunc) return false;
 
-    call_args_collector_t collector(args, &*cfunc, func_addr);
+    call_args_collector_t collector(args, &*cfunc, func_addr, render_arg_text);
     collector.apply_to(&cfunc->body, nullptr);
     collector.finalize();
 
@@ -1569,9 +1577,9 @@ int64_t CtreeInFuncIterator::rowid() const {
     return idx_ < items_.size() ? ctree_rowid(items_[idx_]) : -1;
 }
 
-CallArgsInFuncIterator::CallArgsInFuncIterator(ea_t func_addr) {
+CallArgsInFuncIterator::CallArgsInFuncIterator(ea_t func_addr, bool render_arg_text) {
     if (!idasql_is_func_start(func_addr)) return;
-    collect_call_args(args_, func_addr);
+    collect_call_args(args_, func_addr, render_arg_text);
 }
 
 bool CallArgsInFuncIterator::next() {
@@ -1608,6 +1616,8 @@ void CallArgsInFuncIterator::column(xsql::FunctionContext& ctx, int col) {
         case 13: !ai.arg_obj_name.empty() ? ctx.result_text(ai.arg_obj_name.c_str()) : ctx.result_null(); break;
         case 14: ai.arg_op == "cot_num" ? ctx.result_int64(ai.arg_num_value) : ctx.result_null(); break;
         case 15: !ai.arg_str_value.empty() ? ctx.result_text(ai.arg_str_value.c_str()) : ctx.result_null(); break;
+        case 16: ctx.result_text(ai.arg_text.c_str()); break;
+        default: ctx.result_null(); break;
     }
 }
 
@@ -1658,7 +1668,7 @@ bool CallArgsGenerator::load_next_func() {
         const ea_t f_start = idasql_func_ea_by_num(func_idx_++);
         if (f_start == BADADDR) continue;
 
-        if (collect_call_args(args_, f_start) && !args_.empty()) {
+        if (collect_call_args(args_, f_start, render_arg_text_) && !args_.empty()) {
             idx_ = 0;
             return true;
         }
@@ -2795,8 +2805,9 @@ GeneratorTableDef<CallArgInfo> define_ctree_call_args() {
         .estimate_rows([]() -> size_t {
             return get_func_qty() * 20;
         })
-        .generator([]() -> std::unique_ptr<xsql::Generator<CallArgInfo>> {
-            return std::make_unique<CallArgsGenerator>();
+        .projection_generator([](uint64_t col_used) -> std::unique_ptr<xsql::Generator<CallArgInfo>> {
+            const bool render = (col_used & ((uint64_t{1} << 16) | (uint64_t{1} << 63))) != 0;
+            return std::make_unique<CallArgsGenerator>(render);
         })
         .column_int64("func_addr", [](const CallArgInfo& r) -> int64_t { return r.func_addr; })
         .column_int("call_item_id", [](const CallArgInfo& r) -> int { return r.call_item_id; })
@@ -2838,8 +2849,10 @@ GeneratorTableDef<CallArgInfo> define_ctree_call_args() {
         .column("arg_str_value", xsql::ColumnType::Text, [](xsql::FunctionContext& ctx, const CallArgInfo& r) {
             !r.arg_str_value.empty() ? ctx.result_text(r.arg_str_value.c_str()) : ctx.result_null();
         })
-        .filter_eq("func_addr", [](int64_t func_addr) -> std::unique_ptr<xsql::RowIterator> {
-            return std::make_unique<CallArgsInFuncIterator>(static_cast<ea_t>(func_addr));
+        .column_text("arg_text", [](const CallArgInfo& r) -> std::string { return r.arg_text; })
+        .filter_eq_projection("func_addr", [](int64_t func_addr, uint64_t col_used) -> std::unique_ptr<xsql::RowIterator> {
+            const bool render = (col_used & ((uint64_t{1} << 16) | (uint64_t{1} << 63))) != 0;
+            return std::make_unique<CallArgsInFuncIterator>(static_cast<ea_t>(func_addr), render);
         }, 100.0, 100.0)
         .build();
 }

@@ -80,5 +80,7 @@ std::string build_namespaced_file_snippet(const std::string& path, const std::st
 ExecutionResult execute_snippet(const std::string& code, const std::string& sandbox, bool show = false);
 ExecutionResult execute_file(const std::string& path, const std::string& sandbox, bool show = false);
 
+int run_depth();
+
 }
 }

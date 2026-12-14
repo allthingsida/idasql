@@ -74,5 +74,19 @@ private:
     bool finished_ = false;
 };
 
+class ScriptScope {
+public:
+    ScriptScope(const std::string& script, xsql::Database* db);
+    ~ScriptScope();
+    void finish();
+    ScriptScope(const ScriptScope&) = delete;
+    ScriptScope& operator=(const ScriptScope&) = delete;
+
+private:
+    std::string sql_;
+    bool active_ = false;
+    bool finished_ = false;
+};
+
 }
 }

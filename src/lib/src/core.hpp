@@ -9,6 +9,7 @@
 #include "core_common.hpp"
 
 #include "code.hpp"
+#include "code_func_params.hpp"
 #include "memory.hpp"
 #include "symbols.hpp"
 #include "xrefs.hpp"
@@ -18,6 +19,7 @@ namespace core {
 
 struct CoreRegistry {
   CachedTableDef<code::FuncRow> funcs;
+  CachedTableDef<code::FuncParamRow> func_params;
   CachedTableDef<code::BlockInfo> blocks;
   CachedTableDef<code::FunctionChunkInfo> function_chunks;
   GeneratorTableDef<code::FuncAtRow> func_at;

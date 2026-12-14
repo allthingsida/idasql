@@ -5,20 +5,3 @@
 // See LICENSE.
 
 #include "types_common.hpp"
-
-namespace idasql {
-namespace types {
-
-const char* get_type_kind(const tinfo_t& tif) {
-    if (tif.is_struct()) return "struct";
-    if (tif.is_union()) return "union";
-    if (tif.is_enum()) return "enum";
-    if (tif.is_typedef()) return "typedef";
-    if (tif.is_func()) return "func";
-    if (tif.is_ptr()) return "ptr";
-    if (tif.is_array()) return "array";
-    return "other";
-}
-
-}
-}

@@ -13,7 +13,7 @@ function(xsql_add_versioninfo target)
     return()
   endif()
 
-  cmake_parse_arguments(VI "" "FILETYPE;DESCRIPTION;ORIGINAL_FILENAME" "" ${ARGN})
+  cmake_parse_arguments(VI "" "FILETYPE;DESCRIPTION;ORIGINAL_FILENAME;ICON" "" ${ARGN})
 
   if(NOT VI_FILETYPE OR NOT VI_DESCRIPTION OR NOT VI_ORIGINAL_FILENAME)
     message(FATAL_ERROR
@@ -35,6 +35,16 @@ function(xsql_add_versioninfo target)
   set(VERINFO_INTERNAL_NAME     "${target}")
   set(VERINFO_COMPANY           "${_XSQL_VI_COMPANY}")
   set(VERINFO_PRODUCT           "${_XSQL_VI_PRODUCT}")
+  set(VERINFO_ICON_LINE         "")
+  if(VI_ICON)
+    if(NOT EXISTS "${VI_ICON}")
+      message(FATAL_ERROR "xsql_add_versioninfo(${target}): ICON ${VI_ICON} does not exist")
+    endif()
+    file(TO_CMAKE_PATH "${VI_ICON}" _icon)
+    set(VERINFO_ICON_LINE "1 ICON \"${_icon}\"")
+    set_property(SOURCE "${CMAKE_CURRENT_BINARY_DIR}/${target}_versioninfo.rc"
+                 APPEND PROPERTY OBJECT_DEPENDS "${VI_ICON}")
+  endif()
 
   set(_rc_out "${CMAKE_CURRENT_BINARY_DIR}/${target}_versioninfo.rc")
   configure_file(

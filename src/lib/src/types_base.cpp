@@ -20,18 +20,8 @@ bool render_type_core(til_t* ti, uint32_t ord, TypeEntry& entry) {
 
     tinfo_t tif;
     if (tif.get_numbered_type(ti, ord)) {
-        entry.kind = get_type_kind(tif);
-        entry.is_struct = tif.is_struct();
-        entry.is_union = tif.is_union();
-        entry.is_enum = tif.is_enum();
+        entry.facts = type_facts::describe_type(tif);
         entry.is_typedef = tif.is_typedef();
-        entry.is_func = tif.is_func();
-        entry.is_ptr = tif.is_ptr();
-        entry.is_array = tif.is_array();
-
-        size_t sz = tif.get_size();
-        entry.size = (sz != BADSIZE) ? static_cast<int64_t>(sz) : -1;
-
         entry.alignment = 0;
         if (tif.is_struct() || tif.is_union()) {
             udt_type_data_t udt;
@@ -45,26 +35,13 @@ bool render_type_core(til_t* ti, uint32_t ord, TypeEntry& entry) {
         qstring def_str;
         tif.print(&def_str);
         entry.definition = def_str.c_str();
-
-        if (tif.is_typedef()) {
-            qstring res_name;
-            if (tif.get_final_type_name(&res_name)) {
-                entry.resolved = res_name.c_str();
-            }
-        }
     } else {
-        entry.kind = "unknown";
-        entry.size = -1;
-        entry.alignment = 0;
-        entry.is_struct = false;
-        entry.is_union = false;
-        entry.is_enum = false;
+        entry.facts = type_facts::TypeFacts{};
         entry.is_typedef = false;
-        entry.is_func = false;
-        entry.is_ptr = false;
-        entry.is_array = false;
+        entry.alignment = 0;
         entry.is_fixed = false;
         entry.is_bitmask = false;
+        entry.definition.clear();
     }
     return true;
 }
@@ -73,23 +50,20 @@ void emit_type_column(xsql::FunctionContext& ctx, const TypeEntry& e, int col) {
     switch (col) {
         case 0:  ctx.result_int(static_cast<int>(e.ordinal)); break;
         case 1:  ctx.result_text(e.name.c_str()); break;
-        case 2:  ctx.result_text(e.kind.c_str()); break;
-        case 3:  ctx.result_int64(e.size); break;
+        case 2:  type_facts::emit_type_fact(ctx, e.facts, 0); break;
+        case 3:  type_facts::emit_type_fact(ctx, e.facts, 3); break;
         case 4:  ctx.result_int(e.alignment); break;
-        case 5:  ctx.result_int(e.is_struct ? 1 : 0); break;
-        case 6:  ctx.result_int(e.is_union ? 1 : 0); break;
-        case 7:  ctx.result_int(e.is_enum ? 1 : 0); break;
-        case 8:  ctx.result_int(e.is_typedef ? 1 : 0); break;
-        case 9:  ctx.result_int(e.is_func ? 1 : 0); break;
-        case 10: ctx.result_int(e.is_ptr ? 1 : 0); break;
-        case 11: ctx.result_int(e.is_array ? 1 : 0); break;
-        case 12: ctx.result_text(e.definition.c_str()); break;
-        case 13: ctx.result_text(e.resolved.c_str()); break;
-        case 14: e.folder_path.empty() ? ctx.result_null()
-                                       : ctx.result_text(e.folder_path.c_str()); break;
-        case 15: ctx.result_text(e.full_path.c_str()); break;
-        case 16: ctx.result_int(e.is_fixed ? 1 : 0); break;
-        case 17: ctx.result_int(e.is_bitmask ? 1 : 0); break;
+        case 5:  ctx.result_int(e.is_typedef ? 1 : 0); break;
+        case 6:  ctx.result_text(e.definition.c_str()); break;
+        case 7:  e.folder_path.empty() ? ctx.result_null()
+                                      : ctx.result_text(e.folder_path.c_str()); break;
+        case 8:  ctx.result_text(e.full_path.c_str()); break;
+        case 9:  ctx.result_int(e.is_fixed ? 1 : 0); break;
+        case 10: ctx.result_int(e.is_bitmask ? 1 : 0); break;
+        case 11: type_facts::emit_type_fact(ctx, e.facts, 1); break;
+        case 12: type_facts::emit_type_fact(ctx, e.facts, 2); break;
+        case 13: case 14: case 15: case 16:
+            type_facts::emit_type_fact(ctx, e.facts, col - 9); break;
         default: ctx.result_null(); break;
     }
 }
@@ -251,7 +225,7 @@ void collect_types(std::vector<TypeEntry>& rows) {
 }
 
 CachedTableDef<TypeEntry> define_types() {
-    return cached_table<TypeEntry>("types")
+    auto builder = cached_table<TypeEntry>("types")
         .no_shared_cache()
         .estimate_rows([]() -> size_t {
             til_t* ti = get_idati();
@@ -289,17 +263,20 @@ CachedTableDef<TypeEntry> define_types() {
                 }
 
                 bool ok = tif.rename_type(new_name) == TERR_OK;
-                if (ok) row.name = new_name;
+                if (ok) {
+                    render_type_core(ti, row.ordinal, row);
+                    fill_folder_path(row.ordinal, row);
+                }
                 else xsql::set_vtab_error("types: failed to rename ordinal " +
                                           std::to_string(row.ordinal) + " to '" + new_name + "'");
                 return ok;
             })
         .column_text("kind", [](const TypeEntry& row) -> std::string {
-            return row.kind;
+            return row.facts.kind;
         })
         .column_int64_rw("size",
             [](const TypeEntry& row) -> int64_t {
-                return row.size;
+                return row.facts.size.value_or(-1);
             },
             [](TypeEntry& row, int64_t new_size) -> bool {
                 if (new_size < 0) {
@@ -332,7 +309,7 @@ CachedTableDef<TypeEntry> define_types() {
                                               std::to_string(row.ordinal) + ")");
                         return false;
                     }
-                    row.size = new_size;
+                    render_type_core(ti, row.ordinal, row);
                     return true;
                 }
                 if (!tif.is_struct() || !tif.is_fixed_struct()) {
@@ -347,38 +324,17 @@ CachedTableDef<TypeEntry> define_types() {
                                           std::to_string(row.ordinal) + ")");
                     return false;
                 }
-                row.size = new_size;
+                render_type_core(ti, row.ordinal, row);
                 return true;
             })
         .column_int("alignment", [](const TypeEntry& row) -> int {
             return row.alignment;
         })
-        .column_int("is_struct", [](const TypeEntry& row) -> int {
-            return row.is_struct ? 1 : 0;
-        })
-        .column_int("is_union", [](const TypeEntry& row) -> int {
-            return row.is_union ? 1 : 0;
-        })
-        .column_int("is_enum", [](const TypeEntry& row) -> int {
-            return row.is_enum ? 1 : 0;
-        })
         .column_int("is_typedef", [](const TypeEntry& row) -> int {
             return row.is_typedef ? 1 : 0;
         })
-        .column_int("is_func", [](const TypeEntry& row) -> int {
-            return row.is_func ? 1 : 0;
-        })
-        .column_int("is_ptr", [](const TypeEntry& row) -> int {
-            return row.is_ptr ? 1 : 0;
-        })
-        .column_int("is_array", [](const TypeEntry& row) -> int {
-            return row.is_array ? 1 : 0;
-        })
         .column_text("definition", [](const TypeEntry& row) -> std::string {
             return row.definition;
-        })
-        .column_text("resolved", [](const TypeEntry& row) -> std::string {
-            return row.resolved;
         })
         .column_text_nullable_rw("folder_path",
             [](const TypeEntry& row) -> std::optional<std::string> {
@@ -425,7 +381,7 @@ CachedTableDef<TypeEntry> define_types() {
                                           std::to_string(row.ordinal) + ")");
                     return false;
                 }
-                row.is_fixed = (on != 0);
+                render_type_core(ti, row.ordinal, row);
                 return true;
             })
         .column_int_rw("is_bitmask",
@@ -450,9 +406,13 @@ CachedTableDef<TypeEntry> define_types() {
                                           std::to_string(row.ordinal) + ")");
                     return false;
                 }
-                row.is_bitmask = (on != 0);
+                render_type_core(ti, row.ordinal, row);
                 return true;
-            })
+            });
+    type_facts::append_type_facts_columns(builder, "",
+        [](const TypeEntry& row) -> const type_facts::TypeFacts& { return row.facts; },
+        false, false);
+    builder
         .filter_eq("ordinal",
             [](int64_t ord) -> std::unique_ptr<xsql::RowIterator> {
                 if (ord <= 0 || ord > static_cast<int64_t>(UINT32_MAX))
@@ -549,8 +509,12 @@ CachedTableDef<TypeEntry> define_types() {
                 return false;
             }
             return true;
-        })
-        .build();
+        });
+    auto def = builder.build();
+    def.columns[3].get = [](xsql::FunctionContext& ctx, const TypeEntry& row) {
+        type_facts::emit_type_fact(ctx, row.facts, 3);
+    };
+    return def;
 }
 
 }

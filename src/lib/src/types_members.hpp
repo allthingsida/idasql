@@ -7,6 +7,7 @@
 #pragma once
 
 #include "types_common.hpp"
+#include "type_facts.hpp"
 
 namespace idasql {
 namespace types {
@@ -25,11 +26,7 @@ struct MemberEntry {
   bool is_baseclass;
   bool is_gap;
   std::string comment;
-  bool mt_is_struct;
-  bool mt_is_union;
-  bool mt_is_enum;
-  bool mt_is_ptr;
-  bool mt_is_array;
+  type_facts::TypeFacts facts;
   int member_type_ordinal;
 };
 
@@ -41,9 +38,7 @@ bool parse_type_declarator(const std::string &type_text, tinfo_t &out_type,
 
 int get_type_ordinal_by_name(til_t *ti, const char *type_name);
 
-void classify_member_type(const tinfo_t &mtype, til_t *ti, bool &is_struct,
-                          bool &is_union, bool &is_enum, bool &is_ptr,
-                          bool &is_array, int &type_ordinal);
+int get_member_type_ordinal(const tinfo_t &mtype, til_t *ti);
 
 void collect_members(std::vector<MemberEntry> &rows);
 
@@ -68,6 +63,7 @@ class MembersInTypeIterator : public xsql::RowIterator {
   int idx_ = -1;
   bool valid_ = false;
   bool has_data_ = false;
+  std::optional<type_facts::TypeFacts> facts_;
 
 public:
   explicit MembersInTypeIterator(uint32_t ordinal);

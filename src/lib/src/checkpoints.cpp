@@ -210,7 +210,7 @@ bool is_ident_char(char c) {
            static_cast<unsigned char>(c) >= 0x80;
 }
 
-bool references_checkpoints(const std::string& sql) {
+bool references_identifier(const std::string& sql, const char* target) {
     const size_t n = sql.size();
     for (size_t i = 0; i < n;) {
         const char c = sql[i];
@@ -250,19 +250,23 @@ bool references_checkpoints(const std::string& sql) {
                 ident += sql[i];
             }
             ++i;
-            if (to_lower(ident) == "checkpoints") return true;
+            if (to_lower(ident) == target) return true;
             continue;
         }
         if (is_ident_char(c)) {
             size_t j = i;
             while (j < n && is_ident_char(sql[j])) ++j;
-            if (to_lower(sql.substr(i, j - i)) == "checkpoints") return true;
+            if (to_lower(sql.substr(i, j - i)) == target) return true;
             i = j;
             continue;
         }
         ++i;
     }
     return false;
+}
+
+bool references_checkpoints(const std::string& sql) {
+    return references_identifier(sql, "checkpoints");
 }
 
 bool auto_checkpoint_enabled() {
@@ -511,20 +515,7 @@ bool insert_checkpoint(int argc, xsql::FunctionArg* argv) {
     return create_checkpoint(label);
 }
 
-void before_statement(const std::string& sql, xsql::Database* db) {
-    if (++t_stmt_depth != 1)
-        return;
-    auto& s = store();
-    if (!auto_checkpoint_enabled() || !supported(nullptr)) {
-        settle_pending(s, "(outside idasql statements)");
-        return;
-    }
-    if (references_checkpoints(sql))
-        return;
-    qstring redo_lab;
-    if (ida_redo_label(&redo_lab) && (s.changes_mark < 0 || write_epoch() == s.changes_mark) &&
-        !is_dml_statement(sql, db))
-        return;
+void prepare_pending_point(Store& s) {
     if (s.pending) {
         if (write_epoch() == s.pending->mark)
             return;
@@ -544,6 +535,51 @@ void before_statement(const std::string& sql, xsql::Database* db) {
     s.redo.clear();
     s.changes_mark = -1;
     s.pending = std::move(row);
+}
+
+void before_statement(const std::string& sql, xsql::Database* db) {
+    if (++t_stmt_depth != 1)
+        return;
+    auto& s = store();
+    if (!auto_checkpoint_enabled() || !supported(nullptr)) {
+        settle_pending(s, "(outside idasql statements)");
+        return;
+    }
+    if (references_checkpoints(sql))
+        return;
+    qstring redo_lab;
+    if (ida_redo_label(&redo_lab) && (s.changes_mark < 0 || write_epoch() == s.changes_mark) &&
+        !is_dml_statement(sql, db))
+        return;
+    prepare_pending_point(s);
+}
+
+bool before_script(const std::string& script, xsql::Database* db) {
+    if (t_stmt_depth > 0)
+        return false;
+    auto& s = store();
+    if (!auto_checkpoint_enabled() || !supported(nullptr)) {
+        settle_pending(s, "(outside idasql statements)");
+        return false;
+    }
+    std::vector<std::string> statements;
+    std::string parse_err;
+    if (!xsql::collect_statements(script, statements, parse_err) || statements.size() <= 1)
+        return false;
+    bool any_dml = false;
+    for (const auto& stmt : statements) {
+        if (references_checkpoints(stmt) || references_identifier(stmt, "runtime_settings"))
+            return false;
+        if (!any_dml && is_dml_statement(stmt, db))
+            any_dml = true;
+    }
+    qstring redo_lab;
+    if (ida_redo_label(&redo_lab) && (s.changes_mark < 0 || write_epoch() == s.changes_mark) &&
+        !any_dml)
+        return false;
+    ++t_stmt_depth;
+    prepare_pending_point(s);
+    return true;
 }
 
 void after_statement(const std::string& sql) {
@@ -596,6 +632,21 @@ void StatementScope::finish() {
         return;
     finished_ = true;
     after_statement(sql_);
+}
+
+ScriptScope::ScriptScope(const std::string& script, xsql::Database* db)
+    : sql_(script), active_(before_script(sql_, db)) {}
+
+ScriptScope::~ScriptScope() {
+    finish();
+}
+
+void ScriptScope::finish() {
+    if (finished_)
+        return;
+    finished_ = true;
+    if (active_)
+        after_statement(sql_);
 }
 
 int64_t write_epoch() {

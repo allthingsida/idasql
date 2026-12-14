@@ -242,7 +242,22 @@ idasql -s database.i64 --http 8080
 # rendered table (e.g. .../query?format=csv) when driving the server from a shell.
 ```
 
-**5. Export Mode**
+**5. SQL Scripts Inside IDA**
+
+With the plugin loaded, SQL is one of IDA's script languages (named `SQL`, extension `.sql`):
+File > Script file (Alt+F7) runs a `.sql` file, Script command (Shift+F2) runs SQL with `SQL`
+selected, and `ida -S script.sql database.i64` runs one at startup. Statements run in order
+against the open database and their results go to IDA's Output window; the first failing
+statement stops the script, and IDA names it with its line (`statement 2 (line 4): <error>`).
+SQL only: dot-commands (`.http`, `.pin`, ...) belong to the command line. With `auto_checkpoint`
+on, one script is one undo checkpoint. Under `ida -A`, a failing startup script ends IDA with
+exit code 1.
+
+```bash
+ida -A -S rename_wrappers.sql database.i64
+```
+
+**6. Export Mode**
 
 If the user asks to export the database as SQL, use:
 ```bash
@@ -393,7 +408,7 @@ UPDATE funcs SET folder_path = 'idasql/review' WHERE addr = 0x401000;
 SELECT addr, name, folder_path, full_path FROM funcs WHERE folder_path LIKE 'idasql/%';
 ```
 
-`size` is the total over all chunks and `chunk_count` (read-only, last column) counts them;
+`size` is the total over all chunks and `chunk_count` (read-only) counts them;
 `end_addr` is the end of the **entry chunk** only. For a function's full extent use
 `function_chunks`; for "which function owns X" use `func_at(X)` (see "Functions are not
 always contiguous").
@@ -711,6 +726,9 @@ Writes are visible immediately within the current process, but they are not flus
 
 **Plugin mode (`idasql_plugin`):**
 - Plugin stays alive for the IDA database/plugin lifetime.
+- It registers the `SQL` script language while it is loaded (see Invocation Mode 5); if another
+  plugin already registered a language named `SQL` or claiming `.sql`, the Output window says so
+  and idasql leaves it alone.
 - HTTP/MCP servers are stopped on plugin teardown/unload.
 - Plugin unload is the lifecycle boundary for final cleanup.
 
@@ -792,7 +810,7 @@ Local variables from decompilation. Writable: `name`, `type`, `comment`. Filter 
 Hex-Rays "Split expression" without a pseudocode window (the window's Split/Unsplit expression, `vdui_t::split_item` in `hexrays.hpp`). A row keeps the decompiler from merging narrower operations into one wider one at `addr`: `*(_QWORD *)a1 = 0x600000001LL;` prints as `*(_DWORD *)a1 = 1; *((_DWORD *)a1 + 1) = 6;` with `piece_size = 4`. Columns: `func_addr`, `addr` (the merged instruction: the `addr` of the assignment in `ctree`), `piece_size` (1, 2, 4 or 8 bytes). `INSERT INTO decompiler_splits(addr, piece_size) VALUES (...)` (`func_addr` optional: the function containing `addr`), `UPDATE ... SET piece_size = ...`, `DELETE` unsplits; the next decompile shows it. IDA's window splits an 8-byte store into 4-byte pieces first, then 2, then 1. Saved with the database, stored exactly as IDA's own Split expression stores it, and undone by checkpoints. A split where nothing merges changes nothing. Refused: a piece size other than 1/2/4/8, an address that is not an instruction start or not in `func_addr`, a second INSERT at the same address (UPDATE it), IDA versions other than 9.0-9.5, and stored split data in a format it does not recognise (never rewritten). Filter by `func_addr`; a full scan reads every function's stored settings without decompiling. See the `decompiler` skill.
 
 #### ctree_call_args
-Flattened call arguments for join-friendly querying. Columns: `func_addr`, `call_item_id`, `call_addr`, `call_obj_name`, `call_helper_name`, `arg_idx`, `arg_item_id`, `arg_op`, `arg_var_name`, `arg_var_is_stk`, `arg_num_value`, `arg_str_value`. See the `decompiler` skill.
+Flattened call arguments. Columns: `func_addr`, `call_item_id`, `call_addr`, `call_obj_name`, `call_helper_name`, `arg_idx`, `arg_item_id`, `arg_op`, `arg_var_idx`, `arg_var_name`, `arg_var_is_stk`, `arg_var_is_arg`, `arg_obj_addr`, `arg_obj_name`, `arg_num_value`, `arg_str_value`, `arg_text`. `arg_text` is the argument's C expression from Hex-Rays, color tags removed, including casts, arithmetic, nested calls and escaped string literals. Rendering happens only when requested and while the owning cfunc is alive; text survives release of that cfunc. Constrain `func_addr`, identify a call by `(func_addr, call_item_id)` and order arguments by `arg_idx`. For direct-callee address identity join the call's `ctree.x_id` child to its `obj_addr`; count actual calls with `xrefs.kind = 'call'`. See the `decompiler` skill.
 
 #### microcode
 Hex-Rays **microcode** — the low-level 3-operand IR *below* the ctree (assembly → microcode → ctree → pseudocode), lifted at `MMAT_LVARS` by default (lvar-aware, SSA-like). One row per micro-instruction. A function Hex-Rays cannot lift has no rows on any path (a join or `IN` list over many functions keeps going); `SELECT microcode_error(func_addr)` says why, NULL when it lifts. Physical column order: `func_addr`, `block_num`, `seq`, `addr` (source EA, NULL when synthetic), `opcode` (raw `mcode_t`), `canonical_op` (cross-tool canonical P-code-style op — `INT_ADD`, `CALL`, `LOAD`, …; empty when the mcode has no clean canonical), **`maturity`**, **`stage`**, `text` (full rendered instruction), `l_text`/`r_text`/`d_text` (rendered left/right/dest operands, empty when the slot is void). **Filter by an exact function-start `func_addr`** — each query runs one `gen_microcode` per function (~3 ms), so an unfiltered scan decompiles the whole program. Read-only. See the `decompiler` skill.
@@ -913,7 +931,22 @@ value is its own mask). A combined operand value then renders as OR'd flags
 via the existing `operandN_format_spec = 'enum:NAME'` (`op_enum`).
 
 #### types_func_args
-Function prototype arguments with type classification. `arg_index = -1` is the return type; `arg_index >= 0` are positional args. Includes **surface-level** (`is_ptr`, `is_int`, `is_integral`, `is_float`, `is_void`, `is_struct`, `is_array`, `ptr_depth`, `base_type`) and **resolved** (`*_resolved` after typedef expansion) classification columns. Full schema and worked examples (integer-returners loose vs strict, pointer-args grouping, typedef-hidden pointers): see the `types` skill.
+Numbered local function-type arguments, not prototypes attached to function addresses. Columns: `type_ordinal`, `type_name`, `arg_index` (-1 return, 0+ parameters), `arg_name`, `arg_type`, `calling_conv` (return row only), plus eight `arg_` type facts. See the `types` skill.
+
+#### func_params and shared type facts
+
+`func_params` is read-only and does not require Hex-Rays: `func_addr`, zero-based `param_index`, `param_name`, `param_type`, plus eight `param_` facts. Exact-function-start `func_addr` equality is pushed down. Untyped/zero-argument functions produce no rows; variadic ellipsis is not a parameter. Edit declarations through `funcs.prototype`.
+
+Shared facts are `kind`, `qualifiers`, `resolved`, `size`, `signed`, `ptr_depth`, `pointee`, `pointee_kind`. Prefixes: `funcs.return_`, `func_params.param_`, `types_func_args.arg_`, `types_members.mt_`; no prefix on `types`/`local_types`. Declaration text stays alongside these resolved facts. `kind` follows SDK canonical equality, typedef-aware; unqualified exact int is `kind = 'int' AND qualifiers IS NULL`. Top-level `qualifiers` is `const`, `volatile`, `const volatile` or NULL. `signed` is 1/0 for signed/unsigned integers, NULL for unknown sign/non-integers; unknown size is NULL. Pointer facts describe all pointer levels stripped, NULL for non-pointers. Named aggregates retain their names; nested qualifiers stay in resolved text. `types.size` keeps its validated writes. `types_members.size` is storage size, distinct from `mt_size`. The `types` skill owns the complete vocabulary and recipes. Old type-kind boolean columns are removed, with no aliases.
+
+```sql
+SELECT f.addr, f.name, f.prototype
+FROM funcs f JOIN func_params p ON p.func_addr = f.addr
+WHERE f.return_kind = 'int' AND f.return_qualifiers IS NULL
+  AND p.param_index = 0 AND p.param_kind = 'int' AND p.param_qualifiers IS NULL
+ORDER BY f.addr;
+```
+
 
 #### applied_types
 Applied C declarations at mapped addresses. Use this to read, apply, replace, or clear function/data type information.
@@ -953,11 +986,11 @@ Convenience views for filtering types:
 
 | View | Description |
 |------|-------------|
-| `types_v_structs` | `SELECT * FROM types WHERE is_struct = 1` |
-| `types_v_unions` | `SELECT * FROM types WHERE is_union = 1` |
-| `types_v_enums` | `SELECT * FROM types WHERE is_enum = 1` |
+| `types_v_structs` | `SELECT * FROM types WHERE kind = 'struct'` |
+| `types_v_unions` | `SELECT * FROM types WHERE kind = 'union'` |
+| `types_v_enums` | `SELECT * FROM types WHERE kind = 'enum'` |
 | `types_v_typedefs` | `SELECT * FROM types WHERE is_typedef = 1` |
-| `types_v_funcs` | `SELECT * FROM types WHERE is_func = 1` |
+| `types_v_funcs` | `SELECT * FROM types WHERE kind = 'func'` |
 | `types_v_inheritance` | Base/derived type relationships (`derived_ordinal`, `base_type_name`, `base_offset`) |
 
 ### Extended Tables
@@ -1417,6 +1450,8 @@ INSERT INTO idapython_runs(code, show_output) VALUES ('print("shown in IDA too")
 ```
 
 Notes:
+- a script or snippet the user asks you to run on the database runs here, inside IDA (`path` for a
+  file, `show_output = 1`); never run it with a local `python`, not even to try it
 - disabled by default until `enable_idapython` is set
 - a Python exception fails the INSERT with that error; the run stays recorded (`success = 0`, `error`)
 - `sandbox` isolates/persists Python globals by sandbox key
@@ -1450,7 +1485,8 @@ except idasql.Error as e:                            # e.message, e.sql
   waits for it; under idalib (CLI, `--http`, `--mcp`) it fails at once with `idasql.Error`.
 - **Nesting.** Python that idasql runs (`idapython_runs`) can query again (SQL -> Python -> SQL);
   the inner query shares the outer statement's deadline. Running Python again from such a query
-  (an `idapython_runs` INSERT issued through `idasql`) is refused: IDAPython is not re-entrant there.
+  (an `idapython_runs` INSERT in SQL that a Python run issued, through `idasql` or through IDA's
+  `SQL` script language) is refused: IDAPython runs cannot nest.
 - **Settings from Python** follow SQL transactions: an `UPDATE runtime_settings` issued from Python
   takes effect when the statement that ran it commits (the run's `INSERT`, or the enclosing `BEGIN`).
 - When the engine goes away (database closed, plugin unloaded), a kept reference raises
@@ -2041,7 +2077,7 @@ ORDER BY a.arg_num_value DESC;
 ```sql
 SELECT name, size, alignment
 FROM types
-WHERE is_struct = 1 AND size > 0
+WHERE kind = 'struct' AND size > 0
 ORDER BY size DESC
 LIMIT 10;
 ```
@@ -2168,25 +2204,25 @@ WHERE return_op = 'cot_num' AND return_num = 1;
 ```sql
 -- Functions returning integers (includes BOOL, DWORD via resolved)
 SELECT type_name FROM types_func_args
-WHERE arg_index = -1 AND is_integral_resolved = 1;
+WHERE arg_index = -1 AND arg_kind IN ('int','uint','char','uchar','short','ushort','int64','uint64','int8','int128','uint128','bool');
 
 -- Functions taking exactly 4 pointer arguments
 SELECT type_name, COUNT(*) as ptr_args FROM types_func_args
-WHERE arg_index >= 0 AND is_ptr = 1
+WHERE arg_index >= 0 AND arg_kind = 'ptr'
 GROUP BY type_ordinal HAVING ptr_args = 4;
 
--- Functions with string parameters (char*/wchar_t*)
+-- Candidate character-buffer parameters; unsigned-short pointers are not proof of strings
 SELECT DISTINCT type_name FROM types_func_args
-WHERE arg_index >= 0 AND is_ptr = 1
-  AND base_type_resolved IN ('char', 'wchar_t', 'CHAR', 'WCHAR');
+WHERE arg_index >= 0 AND arg_kind = 'ptr'
+  AND arg_ptr_depth = 1 AND arg_pointee_kind IN ('char', 'uchar', 'ushort');
 
 -- Typedefs hiding pointers (HANDLE, HMODULE, etc.)
 SELECT DISTINCT type_name, arg_type FROM types_func_args
-WHERE is_ptr = 0 AND is_ptr_resolved = 1;
+WHERE arg_kind = 'ptr' AND arg_type NOT LIKE '%*%';
 
 -- Functions returning void pointers
 SELECT type_name FROM types_func_args
-WHERE arg_index = -1 AND is_ptr_resolved = 1 AND is_void_resolved = 1;
+WHERE arg_index = -1 AND arg_kind = 'ptr' AND arg_pointee_kind = 'void';
 ```
 
 ### Loops with System Calls (Performance/Security Hotspots)
@@ -2688,12 +2724,12 @@ These examples show how to translate common user questions into SQL.
 ```sql
 -- Using funcs table (recommended - direct and fast)
 SELECT name, return_type, arg_count FROM funcs
-WHERE return_is_integral = 1
+WHERE return_kind IN ('int','uint','char','uchar','short','ushort','int64','uint64','int8','int128','uint128','bool')
 LIMIT 20;
 
 -- Or via types_func_args (for typedef-aware queries)
 SELECT DISTINCT type_name FROM types_func_args
-WHERE arg_index = -1 AND is_integral_resolved = 1;
+WHERE arg_index = -1 AND arg_kind IN ('int','uint','char','uchar','short','ushort','int64','uint64','int8','int128','uint128','bool');
 ```
 
 **"Show me functions that take 4 string arguments"**
@@ -2702,8 +2738,8 @@ WHERE arg_index = -1 AND is_integral_resolved = 1;
 SELECT type_name, COUNT(*) as string_args
 FROM types_func_args
 WHERE arg_index >= 0
-  AND is_ptr_resolved = 1
-  AND base_type_resolved IN ('char', 'wchar_t', 'CHAR', 'WCHAR')
+  AND arg_kind = 'ptr'
+  AND arg_ptr_depth = 1 AND arg_pointee_kind IN ('char', 'uchar', 'ushort')
 GROUP BY type_ordinal
 HAVING string_args = 4;
 ```
@@ -2711,14 +2747,14 @@ HAVING string_args = 4;
 **"Which functions return pointers?"**
 ```sql
 SELECT name, return_type FROM funcs
-WHERE return_is_ptr = 1
+WHERE return_kind = 'ptr'
 ORDER BY name LIMIT 20;
 ```
 
 **"Find void functions with many arguments"**
 ```sql
 SELECT name, arg_count FROM funcs
-WHERE return_is_void = 1 AND arg_count >= 4
+WHERE return_kind = 'void' AND arg_count >= 4
 ORDER BY arg_count DESC;
 ```
 
@@ -2774,15 +2810,15 @@ ORDER BY return_count DESC LIMIT 20;
 
 **"Find typedefs that hide pointers (like HANDLE)"**
 ```sql
-SELECT DISTINCT type_name, arg_type, base_type_resolved
+SELECT DISTINCT type_name, arg_type, arg_pointee
 FROM types_func_args
-WHERE is_ptr = 0 AND is_ptr_resolved = 1;
+WHERE arg_kind = 'ptr' AND arg_type NOT LIKE '%*%';
 ```
 
 **"Functions with struct parameters"**
 ```sql
 SELECT type_name, arg_name, arg_type FROM types_func_args
-WHERE arg_index >= 0 AND is_struct = 1;
+WHERE arg_index >= 0 AND arg_kind = 'struct';
 ```
 
 ### Combined Queries
@@ -2792,7 +2828,7 @@ WHERE arg_index >= 0 AND is_struct = 1;
 SELECT f.name, f.return_type, f.arg_count, r.return_num
 FROM funcs f
 JOIN ctree_v_returns r ON r.func_addr = f.addr
-WHERE f.return_is_integral = 1
+WHERE f.return_kind IN ('int','uint','char','uchar','short','ushort','int64','uint64','int8','int128','uint128','bool')
   AND f.arg_count >= 3
   AND r.return_num IS NOT NULL
 ORDER BY r.return_num;
@@ -2801,7 +2837,7 @@ ORDER BY r.return_num;
 **"Fastcall functions that return pointers"**
 ```sql
 SELECT name, return_type, arg_count FROM funcs
-WHERE calling_conv = 'fastcall' AND return_is_ptr = 1;
+WHERE calling_conv = 'fastcall' AND return_kind = 'ptr';
 ```
 
 ---
@@ -2811,10 +2847,10 @@ WHERE calling_conv = 'fastcall' AND return_is_ptr = 1;
 | Goal | Table/Function |
 |------|----------------|
 | List all functions | `funcs` |
-| Functions by return type | `funcs WHERE return_is_integral = 1` |
+| Functions by return type | `funcs WHERE return_kind IN ('int','uint','char','uchar','short','ushort','int64','uint64','int8','int128','uint128','bool')` |
 | Functions by arg count | `funcs WHERE arg_count >= N` |
-| Void functions | `funcs WHERE return_is_void = 1` |
-| Pointer-returning functions | `funcs WHERE return_is_ptr = 1` |
+| Void functions | `funcs WHERE return_kind = 'void'` |
+| Pointer-returning functions | `funcs WHERE return_kind = 'ptr'` |
 | Functions by calling convention | `funcs WHERE calling_conv = 'fastcall'` |
 | Function containing an address | `func_at(addr)` (tail chunks included) |
 | Non-contiguous functions / their chunks | `funcs WHERE chunk_count > 1`, `function_chunks WHERE func_addr = X` |
@@ -2842,10 +2878,11 @@ WHERE calling_conv = 'fastcall' AND return_is_ptr = 1;
 | Variable analysis | `ctree_lvars WHERE func_addr = X` |
 | Split a merged store ("Split expression") | `decompiler_splits` (`INSERT ... (addr, piece_size)`) |
 | Type information | `types`, `types_members` |
+| Attached function parameters | `func_params` joined to `funcs` on function address |
 | Function signatures | `types_func_args` (with type classification) |
 | Functions by return type | `types_func_args WHERE arg_index = -1` |
-| Typedef-aware type queries | `types_func_args` (surface vs resolved) |
-| Hidden pointer types | `types_func_args WHERE is_ptr = 0 AND is_ptr_resolved = 1` |
+| Typedef-aware type queries | `types_func_args` (declarations and resolved facts) |
+| Hidden pointer types | `types_func_args WHERE arg_kind = 'ptr' AND arg_type NOT LIKE '%*%'` |
 | Manage breakpoints | `breakpoints` (full CRUD) |
 | Modify segments | `segments` (INSERT, UPDATE start_addr rebase/end_addr resize/name/class/perm, DELETE) |
 | Delete instructions | `instructions` (DELETE converts to unexplored bytes) |

@@ -286,15 +286,14 @@ void collect_local_types(std::vector<LocalTypeEntry>& rows) {
 
         tinfo_t tif;
         if (tif.get_numbered_type(ti, ord)) {
+            entry.facts = type_facts::describe_type(tif);
             qstring ts;
             tif.print(&ts);
             entry.type_str = ts.c_str();
-            entry.is_struct = tif.is_struct() || tif.is_union();
-            entry.is_enum = tif.is_enum();
             entry.is_typedef = tif.is_typedef();
         } else {
-            entry.is_struct = false;
-            entry.is_enum = false;
+            entry.facts = type_facts::TypeFacts{};
+            entry.type_str.clear();
             entry.is_typedef = false;
         }
 
@@ -483,7 +482,7 @@ CachedTableDef<AvailableSignature> define_available_signatures() {
 }
 
 CachedTableDef<LocalTypeEntry> define_local_types() {
-    return cached_table<LocalTypeEntry>("local_types")
+    auto builder = cached_table<LocalTypeEntry>("local_types")
         .no_shared_cache()
         .estimate_rows([]() -> size_t { return 256; })
         .cache_builder([](std::vector<LocalTypeEntry>& rows) {
@@ -498,16 +497,12 @@ CachedTableDef<LocalTypeEntry> define_local_types() {
         .column_text("type", [](const LocalTypeEntry& row) -> std::string {
             return row.type_str;
         })
-        .column_int("is_struct", [](const LocalTypeEntry& row) -> int {
-            return row.is_struct ? 1 : 0;
-        })
-        .column_int("is_enum", [](const LocalTypeEntry& row) -> int {
-            return row.is_enum ? 1 : 0;
-        })
         .column_int("is_typedef", [](const LocalTypeEntry& row) -> int {
             return row.is_typedef ? 1 : 0;
-        })
-        .build();
+        });
+    type_facts::append_type_facts_columns(builder, "",
+        [](const LocalTypeEntry& row) -> const type_facts::TypeFacts& { return row.facts; });
+    return builder.build();
 }
 
 VTableDef define_mappings() {

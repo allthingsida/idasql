@@ -276,6 +276,7 @@ IDA, analysis running) may crash if you rescue it, so wait for it, or use `--kil
 |---|---|
 | CLI | `idasql -s db.i64 -q "..."`, `-i` (REPL), `-f file.sql`, `-w` (save on exit) |
 | Inside IDA | Choose `idasql` in the command-line dropdown, then type SQL or `.help` |
+| SQL scripts in IDA | SQL is one of IDA's script languages: File > Script file (Alt+F7) runs a `.sql` file, Script command (Shift+F2) runs SQL with `SQL` selected (highlighted as you type), and `ida -S script.sql db.i64` runs one at startup. Results go to the Output window; a failure names the statement and its line |
 | HTTP | `idasql -s db.i64 --http 8080`, or `.http start` in IDA |
 | MCP | `idasql -s db.i64 --mcp`, or `.mcp start` in IDA. The client config is `{"mcpServers": {"idasql": {"url": "http://127.0.0.1:<port>/sse"}}}`, and the tool is `idasql_query` |
 | Autostart | `.pin http [bind] [port]` in IDA: the server starts every time this database opens (`.pin`, `.pin off http`, `.pin clear all`) |
@@ -329,7 +330,7 @@ Full columns, write rules and examples are in the
 | Graphs | `xrefs`, `data_refs`, `call_graph()`, `shortest_path()`, `cfg_edges`, `dominators`, `post_dominators`, `loops`, `disasm_calls`, `disasm_loops` |
 | Data | `strings`, `bytes` (patch with UPDATE), `byte_search`, `imports`, `fixups`, `mappings` |
 | Decompiler | `pseudocode`, `ctree`, `ctree_lvars`, `ctree_call_args`, `ctree_labels`, `microcode`, `microcode_operands`, `decompiler_splits` |
-| Types | `types`, `types_members`, `types_enum_values`, `types_func_args`, `local_types`, `applied_types`, `struct_member_xrefs`, `type_gaps` |
+| Types | `types`, `types_members`, `types_enum_values`, `types_func_args`, `func_params`, `local_types`, `applied_types`, `struct_member_xrefs`, `type_gaps` |
 | Annotations | `comments`, `bookmarks`, `notepad`, `hidden_ranges`, `checkpoints`, `undo_state`, `dirtree_folders`, `dirtree_entries` |
 | Search | `grep` (functions, labels, types and members by pattern) |
 | IDA and sessions | `binary`, `db_info`, `ida_info`, `ida_config`, `runtime_settings`, `problems`, `signatures`, `available_signatures`, `ida_instances`, `ui_actions`, `idapython_runs`, `deep_links`, `deep_link_parse`, `breakpoints`, `netnode_kv` |
@@ -373,7 +374,7 @@ Try `/idasql:analysis what does this binary do?` or `/idasql:xrefs who calls Cre
 
 ```
 $ idasql --help
-idasql v0.0.20 - SQL interface to IDA databases
+idasql v0.0.21 - SQL interface to IDA databases
 Copyright (c) 2024-2026 Elias Bachaalany
 
 Usage: idasql -s <file> [-q <query>] [-f <file>] [-i] [--export <file>]
@@ -391,6 +392,9 @@ Options:
   --export-tables=X    Tables to export: * (all, default) or table1,table2,...
   --http [port]        Start HTTP REST server (default: 8080, local mode only)
   --bind <addr>        Bind address for HTTP/MCP server (default: 127.0.0.1)
+  -v, --verbose        Log all SQL query requests to stdout
+  --log-file <file>    Append human-readable SQL query logs to <file>
+  --json-logfile <f>   Append JSONL SQL query logs to <f>
   --mcp [port]         Start MCP server (default: random port, use in -i mode)
                        Or use .mcp start in interactive mode
   -h, --help           Show this help

@@ -7,6 +7,7 @@
 #pragma once
 
 #include "types_common.hpp"
+#include "type_facts.hpp"
 
 namespace idasql {
 namespace types {
@@ -14,18 +15,10 @@ namespace types {
 struct TypeEntry {
   uint32_t ordinal;
   std::string name;
-  std::string kind;
-  int64_t size;
+  type_facts::TypeFacts facts;
   int alignment;
-  bool is_struct;
-  bool is_union;
-  bool is_enum;
   bool is_typedef;
-  bool is_func;
-  bool is_ptr;
-  bool is_array;
   std::string definition;
-  std::string resolved;
   std::string folder_path;
   std::string full_path;
   bool is_fixed;

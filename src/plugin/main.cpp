@@ -6,7 +6,9 @@
 
 #include <idasql/platform.hpp>
 
+#include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <string>
 #include <functional>
@@ -51,6 +53,11 @@
 // clang-format on
 
 #include "../common/idasql_cli.hpp"
+
+#include "sql_extlang.hpp"
+
+#include "main_thread_deadline.hpp"
+#include "remote_request_args.hpp"
 
 #include "../common/pin_commands.hpp"
 #include "../common/remote_commands.hpp"
@@ -155,17 +162,6 @@ xsql::ScriptResult run_query_script_sync(const std::shared_ptr<request_gate_t>& 
     return run_query_script_sync(gate, sql, idasql::with_default_timeout({}));
 }
 
-struct main_thread_call_t : public exec_request_t
-{
-    std::function<void()> fn;
-    explicit main_thread_call_t(std::function<void()> f) : fn(std::move(f)) {}
-    ssize_t idaapi execute() override
-    {
-        fn();
-        return 0;
-    }
-};
-
 void pin_this_module()
 {
 #ifdef _WIN32
@@ -196,6 +192,7 @@ struct idasql_plugmod_t : public plugmod_t
     idasql::IDAHTTPServer http_server_;
     idasql::rescue::Guard rescue_guard_;
     std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
+    std::shared_ptr<idasql::MainThreadCalls> main_calls_ = std::make_shared<idasql::MainThreadCalls>();
 
     idasql_plugmod_t()
     {
@@ -281,19 +278,49 @@ struct idasql_plugmod_t : public plugmod_t
             idasql::wire_pin_callbacks(cli_->session().callbacks());
             idasql::wire_remote_callbacks(cli_->session().callbacks(), true);
             rescue_guard_.set_host_actions(
-                [this, alive = alive_](const idasql::control::Request& req) {
+                [this, alive = alive_, calls = main_calls_](const idasql::control::Request& req) {
                     using idasql::control::Reply;
+                    using Outcome = idasql::MainThreadCalls::Outcome;
                     if (req.action != "start" && req.action != "stop" && req.action != "remote")
                         return Reply{"unknown_action", xsql::json::object()};
+                    const int64_t wait_ms = idasql::remote_args::get_int64(req.args, "wait_ms", 10000);
+                    const auto budget = idasql::compute_main_thread_budget(wait_ms);
                     Reply reply{"failed", xsql::json{{"message", "IDA is closing"}}};
-                    main_thread_call_t call([&]() {
-                        if (alive->load()) reply = remote_request_on_main_thread(req);
-                    });
-                    execute_sync(call, MFF_WRITE);
-                    return reply;
+                    const Outcome out = calls->run(
+                        [&]() {
+                            if (!alive->load()) return;
+                            try {
+                                reply = remote_request_on_main_thread(req);
+                            } catch (const xsql::json::exception& e) {
+                                reply = Reply{"refused", xsql::json{{"message", std::string("invalid arguments: ") + e.what()}}};
+                            } catch (const std::exception& e) {
+                                reply = Reply{"failed", xsql::json{{"message", e.what()}}};
+                            }
+                        },
+                        budget.deadline, budget.probe);
+                    if (out == Outcome::ran || out == Outcome::closing) return reply;
+                    const char* why = out == Outcome::dialog
+                                          ? "a dialog is open in IDA; close it, then retry"
+                                          : "IDA is busy (still starting, or running something long); retry "
+                                            "in a few seconds";
+                    msg("IDASQL: %s asked to %s; not done: %s\n", remote_asker(req).c_str(),
+                        remote_action_text(req).c_str(), why);
+                    return Reply{"busy", xsql::json{{"reason", out == Outcome::dialog ? "dialog" : "busy"},
+                                                    {"message", why}}};
                 });
 
             cli_->install();
+
+            {
+                idasql::sql_extlang::Host host;
+                host.engine = engine_.get();
+                host.is_closing = [gate = gate_] { return gate->closing.load(); };
+                std::string why_not;
+                if (idasql::sql_extlang::install(host, &why_not))
+                    msg("IDASQL: SQL script language installed (File > Script file, Shift+F2, -S *.sql)\n");
+                else
+                    msg("IDASQL: SQL script language not installed: %s\n", why_not.c_str());
+            }
 
             idasql::autostart::PinConfig pin = idasql::autostart::load();
             if (pin.http.enabled) {
@@ -402,16 +429,26 @@ struct idasql_plugmod_t : public plugmod_t
             port, http_server_.bind_addr(), "Type '.http stop' to stop the server.");
     }
 
+    static std::string remote_asker(const idasql::control::Request& req)
+    {
+        return idasql::remote_args::format_asker(req);
+    }
+
+    static std::string remote_action_text(const idasql::control::Request& req)
+    {
+        return idasql::remote_args::format_action_text(req);
+    }
+
     idasql::control::Reply remote_request_on_main_thread(const idasql::control::Request& req)
     {
         using idasql::control::Reply;
         using json = xsql::json;
-        const json from = req.args.value("from", json::object());
-        const std::string who = from.value("exe", std::string("a process")) + " (pid "
-                                + std::to_string(from.value("pid", uint64_t{0})) + ")";
+        const std::string who = remote_asker(req);
 
         if (req.action == "remote") {
-            const bool on = req.args.value("on", false);
+            bool on = false;
+            const std::string err = idasql::remote_args::validate_remote_on(req.args, on);
+            if (!err.empty()) return Reply{"refused", json{{"message", err}}};
             idasql::remote::set_enabled(on);
             idasql::instances::self().set_remote(on);
             msg("IDASQL: %s turned remote control %s for this database (remote)\n", who.c_str(),
@@ -419,7 +456,9 @@ struct idasql_plugmod_t : public plugmod_t
             return Reply{"ok", json{{"remote", on}}};
         }
 
-        const std::string service = req.args.value("service", std::string("http"));
+        std::string service;
+        const std::string err = idasql::remote_args::validate_service(req.args, service);
+        if (!err.empty()) return Reply{"refused", json{{"message", err}}};
         const char* label = service == "mcp" ? "MCP" : "HTTP";
         const bool start = req.action == "start";
         if (!idasql::remote::enabled()) {
@@ -477,6 +516,7 @@ struct idasql_plugmod_t : public plugmod_t
     {
         alive_->store(false);
         rescue_guard_.set_host_actions(nullptr);
+        main_calls_->cancel_all();
         idasql::instances::self().stop();
         if (!rescue_guard_.disarm()) pin_this_module();
         gate_->closing.store(true);
@@ -496,6 +536,7 @@ struct idasql_plugmod_t : public plugmod_t
             if (abandon) http_server_.abandon(); else http_server_.stop();
         }
         if (cli_) cli_->uninstall();
+        idasql::sql_extlang::uninstall();
         idasql::ui_context::shutdown_capture_helper();
         if (idapython_runtime_acquired_) {
             idasql::idapython::runtime_release();
@@ -561,6 +602,9 @@ plugin_t PLUGIN =
     "  .mcp start/stop   - MCP server\n"
 #endif
     "  .help             - Show all commands\n"
+    "\n"
+    "SQL is also an IDA script language: File > Script file on a .sql,\n"
+    "Script command (Shift+F2) with SQL selected, ida -S script.sql\n"
     "\n"
     "run(23): Toggle CLI (command line interface)",
     "IDASQL",

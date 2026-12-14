@@ -49,11 +49,11 @@ void TypesRegistry::register_all(xsql::Database& db) {
 }
 
 void TypesRegistry::create_views(xsql::Database& db) {
-    db.exec("CREATE VIEW IF NOT EXISTS types_v_structs AS SELECT * FROM types WHERE is_struct = 1");
-    db.exec("CREATE VIEW IF NOT EXISTS types_v_unions AS SELECT * FROM types WHERE is_union = 1");
-    db.exec("CREATE VIEW IF NOT EXISTS types_v_enums AS SELECT * FROM types WHERE is_enum = 1");
+    db.exec("CREATE VIEW IF NOT EXISTS types_v_structs AS SELECT * FROM types WHERE kind = 'struct'");
+    db.exec("CREATE VIEW IF NOT EXISTS types_v_unions AS SELECT * FROM types WHERE kind = 'union'");
+    db.exec("CREATE VIEW IF NOT EXISTS types_v_enums AS SELECT * FROM types WHERE kind = 'enum'");
     db.exec("CREATE VIEW IF NOT EXISTS types_v_typedefs AS SELECT * FROM types WHERE is_typedef = 1");
-    db.exec("CREATE VIEW IF NOT EXISTS types_v_funcs AS SELECT * FROM types WHERE is_func = 1");
+    db.exec("CREATE VIEW IF NOT EXISTS types_v_funcs AS SELECT * FROM types WHERE kind = 'func'");
 
     db.exec(R"(
         CREATE VIEW IF NOT EXISTS types_v_inheritance AS

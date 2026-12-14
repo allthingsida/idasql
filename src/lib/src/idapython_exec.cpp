@@ -230,8 +230,30 @@ std::string build_namespaced_file_snippet(const std::string& path, const std::st
     return wrapped.str();
 }
 
+namespace {
+
+thread_local int t_run_depth = 0;
+
+struct RunDepth {
+    RunDepth() { ++t_run_depth; }
+    ~RunDepth() { --t_run_depth; }
+    RunDepth(const RunDepth&) = delete;
+    RunDepth& operator=(const RunDepth&) = delete;
+};
+
+constexpr const char* kNestedRun =
+    "IDAPython runs cannot nest: this SQL was issued from inside another IDAPython run";
+
+}
+
+int run_depth() { return t_run_depth; }
+
 ExecutionResult execute_snippet(const std::string& code, const std::string& sandbox, bool show) {
     ExecutionResult result;
+    if (t_run_depth > 0) {
+        result.error = kNestedRun;
+        return result;
+    }
     extlang_t* py = get_python_extlang();
     if (py == nullptr || py->eval_snippet == nullptr) {
         result.error = "Python interpreter not available";
@@ -245,6 +267,7 @@ ExecutionResult execute_snippet(const std::string& code, const std::string& sand
     }
 
     qstring errbuf;
+    RunDepth depth;
     const bool ok = sandbox.empty()
                         ? py->eval_snippet(code.c_str(), &errbuf)
                         : py->eval_snippet(build_namespaced_snippet(code, sandbox).c_str(), &errbuf);
@@ -259,6 +282,10 @@ ExecutionResult execute_snippet(const std::string& code, const std::string& sand
 
 ExecutionResult execute_file(const std::string& path, const std::string& sandbox, bool show) {
     ExecutionResult result;
+    if (t_run_depth > 0) {
+        result.error = kNestedRun;
+        return result;
+    }
     extlang_t* py = get_python_extlang();
     if (py == nullptr) {
         result.error = "Python interpreter not available";
@@ -283,6 +310,7 @@ ExecutionResult execute_file(const std::string& path, const std::string& sandbox
 
     qstring errbuf;
     bool ok = false;
+    RunDepth depth;
     if (sandbox.empty()) {
         ok = py->compile_file(path.c_str(), nullptr, &errbuf);
     } else {

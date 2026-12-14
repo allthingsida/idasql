@@ -100,7 +100,9 @@ bool exchange(const instances::Record& t, const std::string& action, const json&
         r = fail(r, cli::kFailed, who(t) + " has no control channel (its idasql could not arm one)");
         return false;
     }
-    const auto sent = control::send(t.idb_path, action, args, timeout_s * 1000);
+    json with_wait = args;
+    with_wait["wait_ms"] = int64_t{timeout_s} * 1000;
+    const auto sent = control::send(t.idb_path, action, with_wait, timeout_s * 1000);
     switch (sent.status) {
         case control::SendStatus::no_server:
             r = fail(r, cli::kFailed, who(t) + " no longer has that database open");
@@ -119,7 +121,11 @@ bool exchange(const instances::Record& t, const std::string& action, const json&
     reply = sent.reply;
     const std::string& o = reply.outcome;
     if (o == "ok") return true;
-    if (o == "remote_off") {
+    if (o == "busy") {
+        r = fail(r, cli::kTimeout,
+                 who(t) + " did not take the request in " + std::to_string(timeout_s) + " s: " +
+                     reply.data.value("message", std::string("IDA is busy")) + "\nnothing was changed");
+    } else if (o == "remote_off") {
         r = fail(r, kRemoteOff,
                  "remote control is off for " + who(t) + "\nturn it on with: idasql remote on " +
                      std::to_string(t.pid) + "   (or .remote on in that IDA)");

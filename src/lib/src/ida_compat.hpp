@@ -14,6 +14,7 @@
 #define IDASQL_HAS_IS_IDA_LIBRARY_NOARG    (IDA_SDK_VERSION >= 920)
 #define IDASQL_HAS_BOOKMARKS_GET_BY_INODE  (IDA_SDK_VERSION >= 930)
 #define IDASQL_HAS_DEEP_LINKS              (IDA_SDK_VERSION >= 940)
+#define IDASQL_HAS_EXTLANG_ICON            (IDA_SDK_VERSION >= 940)
 #if defined(__has_include)
 #if __has_include(<libfuncs.hpp>)
 #define IDASQL_HAS_IDASGN_HEADER           1

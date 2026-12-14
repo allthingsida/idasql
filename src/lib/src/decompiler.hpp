@@ -174,6 +174,7 @@ struct CallArgInfo {
     std::string arg_obj_name;
     int64_t arg_num_value;
     std::string arg_str_value;
+    std::string arg_text;
 
     CallArgInfo() : func_addr(0), call_item_id(-1), call_ea(BADADDR), arg_idx(-1), arg_item_id(-1),
                     arg_var_idx(-1), arg_var_is_stk(false), arg_var_is_arg(false),
@@ -206,7 +207,7 @@ bool collect_ctree_labels(std::vector<CtreeLabelInfo>& rows, ea_t func_addr);
 
 void collect_all_ctree_labels(std::vector<CtreeLabelInfo>& rows);
 
-bool collect_call_args(std::vector<CallArgInfo>& args, ea_t func_addr);
+bool collect_call_args(std::vector<CallArgInfo>& args, ea_t func_addr, bool render_arg_text = false);
 
 struct ctree_collector_t : public ctree_parentee_t {
     std::vector<CtreeItem>& items;
@@ -238,7 +239,10 @@ struct call_args_collector_t : public ctree_parentee_t {
     ea_t func_addr;
     int next_id;
 
-    call_args_collector_t(std::vector<CallArgInfo>& args_, cfunc_t* cfunc_, ea_t func_addr_);
+    bool render_arg_text;
+
+    call_args_collector_t(std::vector<CallArgInfo>& args_, cfunc_t* cfunc_, ea_t func_addr_,
+                         bool render_arg_text_ = false);
 
     int idaapi visit_insn(cinsn_t* insn) override;
     int idaapi visit_expr(cexpr_t* expr) override;
@@ -369,7 +373,7 @@ class CallArgsInFuncIterator : public xsql::RowIterator {
     bool started_ = false;
 
 public:
-    explicit CallArgsInFuncIterator(ea_t func_addr);
+    explicit CallArgsInFuncIterator(ea_t func_addr, bool render_arg_text = false);
     bool next() override;
     bool eof() const override;
     void column(xsql::FunctionContext& ctx, int col) override;
@@ -395,10 +399,12 @@ class CallArgsGenerator : public xsql::Generator<CallArgInfo> {
     std::vector<CallArgInfo> args_;
     size_t idx_ = 0;
     bool started_ = false;
+    bool render_arg_text_;
 
     bool load_next_func();
 
 public:
+    explicit CallArgsGenerator(bool render_arg_text = false) : render_arg_text_(render_arg_text) {}
     bool next() override;
     const CallArgInfo& current() const override;
     int64_t rowid() const override;

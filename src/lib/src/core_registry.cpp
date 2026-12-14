@@ -12,7 +12,7 @@ namespace idasql {
 namespace core {
 
 CoreRegistry::CoreRegistry()
-    : funcs(code::define_funcs()), blocks(code::define_blocks()),
+    : funcs(code::define_funcs()), func_params(code::define_func_params()), blocks(code::define_blocks()),
       function_chunks(code::define_function_chunks()),
       func_at(code::define_func_at()),
       instructions(code::define_instructions()),
@@ -40,6 +40,7 @@ CoreRegistry::CoreRegistry()
 
 void CoreRegistry::register_all(xsql::Database &db) {
   register_cached_table(db, "funcs", &funcs);
+  register_cached_table(db, "func_params", &func_params);
   register_cached_table(db, "blocks", &blocks);
   register_cached_table(db, "function_chunks", &function_chunks);
   register_generator_table(db, "func_at", &func_at);

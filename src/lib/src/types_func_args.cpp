@@ -9,96 +9,8 @@
 namespace idasql {
 namespace types {
 
-int get_ptr_depth(tinfo_t tif) {
-    int depth = 0;
-    while (tif.is_ptr()) {
-        depth++;
-        tif = tif.get_pointed_object();
-    }
-    return depth;
-}
-
-std::string get_base_type_name(tinfo_t tif) {
-    while (tif.is_ptr()) {
-        tif = tif.get_pointed_object();
-    }
-    while (tif.is_array()) {
-        tif = tif.get_array_element();
-    }
-    qstring name;
-    tif.print(&name);
-    return name.c_str();
-}
-
-void classify_tinfo(const tinfo_t& tif,
-                    bool& is_ptr, bool& is_int, bool& is_integral,
-                    bool& is_float, bool& is_void, bool& is_struct,
-                    bool& is_array, int& ptr_depth, std::string& base_type) {
-    is_ptr = tif.is_ptr();
-    is_array = tif.is_array();
-    is_struct = tif.is_struct() || tif.is_union();
-    is_void = tif.is_void();
-    is_float = tif.is_float() || tif.is_double() || tif.is_ldouble() ||
-               tif.is_floating();
-
-    is_integral = tif.is_integral();
-    is_int = tif.is_int();
-
-    ptr_depth = get_ptr_depth(tif);
-    base_type = get_base_type_name(tif);
-}
-
-bool is_surface_typedef(const tinfo_t& tif) {
-    return tif.is_typeref();
-}
-
-void classify_surface(const tinfo_t& tif,
-                      bool& is_ptr, bool& is_int, bool& is_integral,
-                      bool& is_float, bool& is_void, bool& is_struct,
-                      bool& is_array, int& ptr_depth, std::string& base_type) {
-    if (is_surface_typedef(tif)) {
-        is_ptr = false;
-        is_int = false;
-        is_integral = false;
-        is_float = false;
-        is_void = false;
-        is_struct = false;
-        is_array = false;
-        ptr_depth = 0;
-        qstring name;
-        if (tif.get_type_name(&name)) {
-            base_type = name.c_str();
-        } else {
-            tif.print(&name);
-            base_type = name.c_str();
-        }
-        return;
-    }
-
-    classify_tinfo(tif, is_ptr, is_int, is_integral, is_float,
-                   is_void, is_struct, is_array, ptr_depth, base_type);
-}
-
-TypeClassification classify_arg_type(const tinfo_t& tif) {
-    TypeClassification tc;
-
-    classify_surface(tif,
-        tc.is_ptr, tc.is_int, tc.is_integral, tc.is_float,
-        tc.is_void, tc.is_struct, tc.is_array,
-        tc.ptr_depth, tc.base_type);
-
-    classify_tinfo(tif,
-        tc.is_ptr_resolved, tc.is_int_resolved, tc.is_integral_resolved,
-        tc.is_float_resolved, tc.is_void_resolved,
-        tc.is_struct, tc.is_array,
-        tc.ptr_depth_resolved, tc.base_type_resolved);
-
-    return tc;
-}
-
 const char* get_calling_convention_name(cm_t cc) {
-    callcnv_t conv = cc & CM_CC_MASK;
-    switch (conv) {
+    switch (cc & CM_CC_MASK) {
         case CM_CC_CDECL: return "cdecl";
         case CM_CC_STDCALL: return "stdcall";
         case CM_CC_FASTCALL: return "fastcall";
@@ -115,253 +27,116 @@ const char* get_calling_convention_name(cm_t cc) {
     }
 }
 
+namespace {
+
+bool interrupted() {
+    if (!xsql::vtab_interrupted()) return false;
+    xsql::set_vtab_error("query interrupted: timeout while building types_func_args");
+    return true;
+}
+
+FuncArgEntry argument_row(uint32_t ord, const std::string& name,
+                          const func_type_data_t& fi, int index) {
+    FuncArgEntry row{};
+    row.type_ordinal = ord;
+    row.type_name = name;
+    row.arg_index = index;
+    const tinfo_t& t = index == -1 ? fi.rettype : fi[index].type;
+    row.arg_name = index == -1 ? "(return)" : fi[index].name.c_str();
+    qstring text;
+    t.print(&text);
+    row.arg_type = text.c_str();
+    if (index == -1) row.calling_conv = get_calling_convention_name(fi.get_cc());
+    row.facts = type_facts::describe_type(t);
+    return row;
+}
+
+void argument_column(xsql::FunctionContext& ctx, const FuncArgEntry& row, int col) {
+    switch (col) {
+        case 0: ctx.result_int(row.type_ordinal); break;
+        case 1: ctx.result_text(row.type_name.c_str()); break;
+        case 2: ctx.result_int(row.arg_index); break;
+        case 3: ctx.result_text(row.arg_name.c_str()); break;
+        case 4: ctx.result_text(row.arg_type.c_str()); break;
+        case 5: ctx.result_text(row.calling_conv.c_str()); break;
+        default: type_facts::emit_type_fact(ctx, row.facts, col - 6); break;
+    }
+}
+
+}
+
 void collect_func_args(std::vector<FuncArgEntry>& rows) {
     rows.clear();
-
     til_t* ti = get_idati();
     if (!ti) return;
-
-    uint32_t max_ord = get_ordinal_limit(ti);
-    if (max_ord == 0 || max_ord == uint32_t(-1)) return;
-
-    for (uint32_t ord = 1; ord < max_ord; ++ord) {
+    const uint32_t limit = get_ordinal_limit(ti);
+    if (limit == uint32_t(-1)) return;
+    for (uint32_t ord = 1; ord < limit; ++ord) {
+        if (interrupted()) return;
         const char* name = get_numbered_type_name(ti, ord);
         if (!name) continue;
-
         tinfo_t tif;
-        if (tif.get_numbered_type(ti, ord)) {
-            if (tif.is_func()) {
-                func_type_data_t fi;
-                if (tif.get_func_details(&fi)) {
-                    FuncArgEntry ret_entry;
-                    ret_entry.type_ordinal = ord;
-                    ret_entry.type_name = name;
-                    ret_entry.arg_index = -1;
-                    ret_entry.arg_name = "(return)";
-
-                    qstring ret_str;
-                    fi.rettype.print(&ret_str);
-                    ret_entry.arg_type = ret_str.c_str();
-                    ret_entry.calling_conv = get_calling_convention_name(fi.get_cc());
-                    ret_entry.tc = classify_arg_type(fi.rettype);
-                    rows.push_back(std::move(ret_entry));
-
-                    for (size_t i = 0; i < fi.size(); i++) {
-                        const funcarg_t& a = fi[i];
-                        FuncArgEntry entry;
-                        entry.type_ordinal = ord;
-                        entry.type_name = name;
-                        entry.arg_index = static_cast<int>(i);
-                        entry.arg_name = a.name.empty() ? "" : a.name.c_str();
-
-                        qstring type_str;
-                        a.type.print(&type_str);
-                        entry.arg_type = type_str.c_str();
-                        entry.tc = classify_arg_type(a.type);
-                        rows.push_back(std::move(entry));
-                    }
-                }
-            }
-        }
+        func_type_data_t fi;
+        if (!tif.get_numbered_type(ti, ord) || !tif.is_func() || !tif.get_func_details(&fi)) continue;
+        rows.push_back(argument_row(ord, name, fi, -1));
+        for (size_t i = 0; i < fi.size(); ++i)
+            rows.push_back(argument_row(ord, name, fi, static_cast<int>(i)));
     }
 }
 
 FuncArgsInTypeIterator::FuncArgsInTypeIterator(uint32_t ordinal) : type_ordinal_(ordinal) {
     til_t* ti = get_idati();
     if (!ti) return;
-
-    const char* name = get_numbered_type_name(ti, type_ordinal_);
+    const char* name = get_numbered_type_name(ti, ordinal);
     if (!name) return;
     type_name_ = name;
-
     tinfo_t tif;
-    if (tif.get_numbered_type(ti, type_ordinal_)) {
-        if (tif.is_func()) {
-            has_data_ = tif.get_func_details(&fi_);
-        }
-    }
+    has_data_ = tif.get_numbered_type(ti, ordinal) && tif.is_func() && tif.get_func_details(&fi_);
 }
 
 bool FuncArgsInTypeIterator::next() {
-    if (!has_data_) return false;
+    if (!has_data_ || interrupted()) { has_data_ = false; valid_ = false; return false; }
     ++idx_;
-    valid_ = (idx_ == -1) || (idx_ >= 0 && static_cast<size_t>(idx_) < fi_.size());
+    valid_ = idx_ == -1 || (idx_ >= 0 && static_cast<size_t>(idx_) < fi_.size());
+    if (valid_) current_ = argument_row(type_ordinal_, type_name_, fi_, idx_);
     return valid_;
 }
 
-bool FuncArgsInTypeIterator::eof() const {
-    return idx_ >= -1 && !valid_;
-}
+bool FuncArgsInTypeIterator::eof() const { return !has_data_ || (idx_ >= -1 && !valid_); }
 
 void FuncArgsInTypeIterator::column(xsql::FunctionContext& ctx, int col) {
-    if (!valid_) {
-        ctx.result_null();
-        return;
-    }
-
-    auto get_current_type = [&]() -> tinfo_t {
-        if (idx_ == -1) return fi_.rettype;
-        if (static_cast<size_t>(idx_) < fi_.size()) return fi_[idx_].type;
-        return tinfo_t();
-    };
-
-    switch (col) {
-        case 0:
-            ctx.result_int(type_ordinal_);
-            break;
-        case 1:
-            ctx.result_text(type_name_.c_str());
-            break;
-        case 2:
-            ctx.result_int(idx_);
-            break;
-        case 3:
-            if (idx_ == -1) {
-                ctx.result_text_static("(return)");
-            } else if (static_cast<size_t>(idx_) < fi_.size()) {
-                ctx.result_text(fi_[idx_].name.c_str());
-            } else {
-                ctx.result_null();
-            }
-            break;
-        case 4:
-            if (idx_ == -1) {
-                qstring ret_str;
-                fi_.rettype.print(&ret_str);
-                ctx.result_text(ret_str.c_str());
-            } else if (static_cast<size_t>(idx_) < fi_.size()) {
-                qstring type_str;
-                fi_[idx_].type.print(&type_str);
-                ctx.result_text(type_str.c_str());
-            } else {
-                ctx.result_null();
-            }
-            break;
-        case 5:
-            if (idx_ == -1) {
-                ctx.result_text_static(get_calling_convention_name(fi_.get_cc()));
-            } else {
-                ctx.result_text_static("");
-            }
-            break;
-        case 6: case 7: case 8: case 9: case 10: case 11: case 12: case 13: case 14:
-        case 15: case 16: case 17: case 18: case 19: case 20: case 21: {
-            TypeClassification tc = classify_arg_type(get_current_type());
-            switch (col) {
-                case 6:  ctx.result_int(tc.is_ptr ? 1 : 0); break;
-                case 7:  ctx.result_int(tc.is_int ? 1 : 0); break;
-                case 8:  ctx.result_int(tc.is_integral ? 1 : 0); break;
-                case 9:  ctx.result_int(tc.is_float ? 1 : 0); break;
-                case 10: ctx.result_int(tc.is_void ? 1 : 0); break;
-                case 11: ctx.result_int(tc.is_struct ? 1 : 0); break;
-                case 12: ctx.result_int(tc.is_array ? 1 : 0); break;
-                case 13: ctx.result_int(tc.ptr_depth); break;
-                case 14: ctx.result_text(tc.base_type.c_str()); break;
-                case 15: ctx.result_int(tc.is_ptr_resolved ? 1 : 0); break;
-                case 16: ctx.result_int(tc.is_int_resolved ? 1 : 0); break;
-                case 17: ctx.result_int(tc.is_integral_resolved ? 1 : 0); break;
-                case 18: ctx.result_int(tc.is_float_resolved ? 1 : 0); break;
-                case 19: ctx.result_int(tc.is_void_resolved ? 1 : 0); break;
-                case 20: ctx.result_int(tc.ptr_depth_resolved); break;
-                case 21: ctx.result_text(tc.base_type_resolved.c_str()); break;
-            }
-            break;
-        }
-        default:
-            ctx.result_null();
-            break;
-    }
+    if (!valid_) ctx.result_null();
+    else argument_column(ctx, current_, col);
 }
 
 int64_t FuncArgsInTypeIterator::rowid() const {
-    return pack_type_rowid(type_ordinal_, static_cast<int>(idx_) + 1);
+    return pack_type_rowid(type_ordinal_, idx_ + 1);
 }
 
 CachedTableDef<FuncArgEntry> define_types_func_args() {
-    return cached_table<FuncArgEntry>("types_func_args")
+    auto builder = cached_table<FuncArgEntry>("types_func_args")
         .no_shared_cache()
         .estimate_rows([]() -> size_t {
             til_t* ti = get_idati();
             return ti ? static_cast<size_t>(get_ordinal_limit(ti)) * 4 : 0;
         })
-        .cache_builder([](std::vector<FuncArgEntry>& rows) {
-            collect_func_args(rows);
-        })
+        .cache_builder([](std::vector<FuncArgEntry>& rows) { collect_func_args(rows); })
         .rowid([](const FuncArgEntry& row) -> int64_t {
             return pack_type_rowid(row.type_ordinal, row.arg_index + 1);
         })
-        .column_int("type_ordinal", [](const FuncArgEntry& row) -> int {
-            return static_cast<int>(row.type_ordinal);
-        })
-        .column_text("type_name", [](const FuncArgEntry& row) -> std::string {
-            return row.type_name;
-        })
-        .column_int("arg_index", [](const FuncArgEntry& row) -> int {
-            return row.arg_index;
-        })
-        .column_text("arg_name", [](const FuncArgEntry& row) -> std::string {
-            return row.arg_name;
-        })
-        .column_text("arg_type", [](const FuncArgEntry& row) -> std::string {
-            return row.arg_type;
-        })
-        .column_text("calling_conv", [](const FuncArgEntry& row) -> std::string {
-            return row.calling_conv;
-        })
-        .column_int("is_ptr", [](const FuncArgEntry& row) -> int {
-            return row.tc.is_ptr ? 1 : 0;
-        })
-        .column_int("is_int", [](const FuncArgEntry& row) -> int {
-            return row.tc.is_int ? 1 : 0;
-        })
-        .column_int("is_integral", [](const FuncArgEntry& row) -> int {
-            return row.tc.is_integral ? 1 : 0;
-        })
-        .column_int("is_float", [](const FuncArgEntry& row) -> int {
-            return row.tc.is_float ? 1 : 0;
-        })
-        .column_int("is_void", [](const FuncArgEntry& row) -> int {
-            return row.tc.is_void ? 1 : 0;
-        })
-        .column_int("is_struct", [](const FuncArgEntry& row) -> int {
-            return row.tc.is_struct ? 1 : 0;
-        })
-        .column_int("is_array", [](const FuncArgEntry& row) -> int {
-            return row.tc.is_array ? 1 : 0;
-        })
-        .column_int("ptr_depth", [](const FuncArgEntry& row) -> int {
-            return row.tc.ptr_depth;
-        })
-        .column_text("base_type", [](const FuncArgEntry& row) -> std::string {
-            return row.tc.base_type;
-        })
-        .column_int("is_ptr_resolved", [](const FuncArgEntry& row) -> int {
-            return row.tc.is_ptr_resolved ? 1 : 0;
-        })
-        .column_int("is_int_resolved", [](const FuncArgEntry& row) -> int {
-            return row.tc.is_int_resolved ? 1 : 0;
-        })
-        .column_int("is_integral_resolved", [](const FuncArgEntry& row) -> int {
-            return row.tc.is_integral_resolved ? 1 : 0;
-        })
-        .column_int("is_float_resolved", [](const FuncArgEntry& row) -> int {
-            return row.tc.is_float_resolved ? 1 : 0;
-        })
-        .column_int("is_void_resolved", [](const FuncArgEntry& row) -> int {
-            return row.tc.is_void_resolved ? 1 : 0;
-        })
-        .column_int("ptr_depth_resolved", [](const FuncArgEntry& row) -> int {
-            return row.tc.ptr_depth_resolved;
-        })
-        .column_text("base_type_resolved", [](const FuncArgEntry& row) -> std::string {
-            return row.tc.base_type_resolved;
-        })
-        .filter_eq("type_ordinal", [](int64_t ordinal) -> std::unique_ptr<xsql::RowIterator> {
-            if (ordinal <= 0 || ordinal > static_cast<int64_t>(UINT32_MAX))
-                return std::make_unique<FuncArgsInTypeIterator>(0u);
-            return std::make_unique<FuncArgsInTypeIterator>(static_cast<uint32_t>(ordinal));
-        }, 10.0, 5.0)
-        .build();
+        .column_int("type_ordinal", [](const FuncArgEntry& r) { return static_cast<int>(r.type_ordinal); })
+        .column_text("type_name", [](const FuncArgEntry& r) { return r.type_name; })
+        .column_int("arg_index", [](const FuncArgEntry& r) { return r.arg_index; })
+        .column_text("arg_name", [](const FuncArgEntry& r) { return r.arg_name; })
+        .column_text("arg_type", [](const FuncArgEntry& r) { return r.arg_type; })
+        .column_text("calling_conv", [](const FuncArgEntry& r) { return r.calling_conv; });
+    type_facts::append_type_facts_columns(builder, "arg_", [](const FuncArgEntry& r)
+        -> const type_facts::TypeFacts& { return r.facts; });
+    return builder.filter_eq("type_ordinal", [](int64_t ordinal) -> std::unique_ptr<xsql::RowIterator> {
+        if (ordinal <= 0 || ordinal > static_cast<int64_t>(UINT32_MAX))
+            return std::make_unique<FuncArgsInTypeIterator>(0u);
+        return std::make_unique<FuncArgsInTypeIterator>(static_cast<uint32_t>(ordinal));
+    }, 10.0, 5.0).build();
 }
 
 }

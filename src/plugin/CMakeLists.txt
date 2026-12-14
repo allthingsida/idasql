@@ -8,7 +8,17 @@
 ida_add_plugin(idasql_plugin
     SOURCES
         main.cpp
+        sql_extlang.cpp
 )
+
+set(_idasql_icon_png "${CMAKE_CURRENT_SOURCE_DIR}/res/sql_extlang_icon.png")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_idasql_icon_png}")
+file(READ "${_idasql_icon_png}" _idasql_icon_hex HEX)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1," _idasql_icon_bytes "${_idasql_icon_hex}")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/sql_extlang_icon.h"
+     CONTENT "// Generated from res/sql_extlang_icon.png by src/plugin/CMakeLists.txt. Do not edit.\n#pragma once\nstatic const unsigned char kSqlExtlangIconPng[] = {${_idasql_icon_bytes}};\n"
+     @ONLY)
+target_include_directories(idasql_plugin PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 
 set_target_properties(idasql_plugin PROPERTIES OUTPUT_NAME "idasql")
 

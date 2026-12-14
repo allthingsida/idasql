@@ -39,7 +39,5 @@ inline bool unpack_type_rowid(int64_t rowid, uint32_t &ordinal, int &index) {
     return true;
 }
 
-const char *get_type_kind(const tinfo_t &tif);
-
 }
 }

@@ -12,6 +12,7 @@
 #include <xsql/database.hpp>
 
 #include "ida_headers.hpp"
+#include "type_facts.hpp"
 
 namespace idasql {
 namespace extended {
@@ -51,9 +52,8 @@ struct LocalTypeEntry {
     uint32_t ordinal;
     std::string name;
     std::string type_str;
-    bool is_struct;
-    bool is_enum;
     bool is_typedef;
+    type_facts::TypeFacts facts;
 };
 
 void collect_fixups(std::vector<FixupEntry>& rows);
