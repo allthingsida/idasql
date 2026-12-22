@@ -169,7 +169,9 @@ Behavior contract:
 - Capture current widget type/title and whether it is a custom view.
 - Capture chooser/list selections when available (for example, Local Types selections).
 - Capture code context (address/function/segment) when available.
-- In non-address views, return structured context with `has_address: false` and a reason.
+- When the focused widget has no address (a chooser, the command line), take the code
+  context from the main viewer behind it (`code_context.source: "main_viewer"`).
+- With no address anywhere, return structured context with `has_address: false` and a reason.
 
 Capture a fresh context snapshot per user question; reuse it across that
 question's turns; refresh only when the user explicitly asks to re-check.
@@ -270,7 +272,7 @@ idasql -s database.i64 --export dump.sql --export-tables=funcs,segments
 | Option | Description |
 |--------|-------------|
 | `-s <file>` | IDA database (`.idb`/`.i64`) **or** raw binary (`.exe`/`.dll`/firmware/etc.) — raw binaries trigger fresh idalib analysis and string-list rebuild; legacy 32-bit `.idb` may return `status:"upgraded"` with `reopen_with` |
-| `--token <token>` | Auth token for `--http` server mode (MCP has no auth); clients send `Authorization: Bearer <token>` or `X-XSQL-Token: <token>` |
+| `--token <token>` | Auth token for `--http` server mode: letters, digits, `-` `.` `_` `~` only (MCP has no auth); clients send `Authorization: Bearer <token>` or `X-XSQL-Token: <token>` |
 | `-q <sql>` | Execute a SQL query or semicolon-separated script: each statement's results print, and the first failing statement stops it with its error (exit 1) |
 | `-f <file>` | Execute SQL from file: each statement's results print, and the first failing statement stops the script with its error (exit 1) after the results before it |
 | `-i` | Interactive REPL mode |
@@ -300,7 +302,7 @@ idasql -s database.i64 --export dump.sql --export-tables=funcs,segments
 | `.help` | Show available commands |
 | `.http start` | Start HTTP server (reuses a pinned port when none is given) |
 | `.http stop` | Stop HTTP server |
-| `.http` | Show HTTP server status (start if not running) |
+| `.http` | Show HTTP server status (`.http start` starts it) |
 | `.pin http\|mcp [bindinterface] [port]` | Pin a server for autostart (IDB-persisted; plugin auto-starts on open). **Omit the port → fresh random port each launch** (stored as `0`, not "unset"); give a port for a fixed one. `.pin set ...` is the explicit form. |
 | `.pin on\|off http\|mcp` / `.pin clear [http\|mcp\|all]` / `.pin status` | Manage autostart pins; `.pin status` shows `<random port each launch>` for a port-omitted pin |
 | `.remote` / `.remote on\|off` | Show / set whether other processes may start and stop this database's servers (stored in the database; off by default) |
@@ -617,6 +619,16 @@ SET callee_type = 'int (*)(const char *path)'
 WHERE addr = 0x401234;
 UPDATE disasm_calls SET callee_type = NULL WHERE addr = 0x401234;
 ```
+
+`callee_type` applies the prototype to the call operand (`set_op_tinfo`) rather than
+creating a Hex-Rays user-defined call, so virtual/member calls keep their member expression
+(inside a cast to the prototype when the vtable slot is under-typed) and direct calls keep their
+symbol, both with double-click navigation. A name in the declaration is ignored; only the
+prototype applies. For virtual calls
+where the vtable slot signature is known globally, prefer typing the vtable struct member in
+`types_members` first and use `callee_type` only when Hex-Rays still mis-infers arguments at a
+specific call site; setting `NULL` clears both operand types and any legacy user-defined call
+(the latter only when the decompiler is available).
 
 The prototype must fit the arguments the call passes: IDA refuses one that does not
 (the error names the address), e.g. a 32-bit `__fastcall` prototype whose arguments all
@@ -1495,7 +1507,7 @@ except idasql.Error as e:                            # e.message, e.sql
 ### Context Awareness (Plugin UI)
 | Function | Description |
 |----------|-------------|
-| `get_ui_context_json()` | Return current UI/widget/context JSON for context-aware prompts (registered everywhere; real UI state in the GUI plugin, a `source:"cli"` stub under idalib/CLI; in the plugin executes through the same queued main-thread path and timeout behavior as other SQL functions) |
+| `get_ui_context_json()` | Return current UI/widget/context JSON for context-aware prompts (registered everywhere; real UI state in the GUI plugin, a `capture.source:"cli"` stub under idalib/CLI; in the plugin executes through the same queued main-thread path and timeout behavior as other SQL functions) |
 
 ```sql
 SELECT get_ui_context_json();

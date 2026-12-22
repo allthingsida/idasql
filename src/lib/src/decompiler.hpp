@@ -32,13 +32,14 @@ void invalidate_decompiler_cache(ea_t ea);
 
 cfuncptr_t decompile_for_read(ea_t ea, hexrays_failure_t* hf = nullptr, int decomp_flags = 0);
 
-bool apply_callee_tinfo_at(ea_t call_ea, const tinfo_t& tif, const char* name = nullptr);
+enum class CalleeApplyResult { ok, no_function, refused, not_stored };
+CalleeApplyResult apply_callee_tinfo_at(ea_t call_ea, const tinfo_t& tif);
 
 bool clear_callee_tinfo_at(ea_t call_ea);
 
 bool get_callee_tinfo_at(ea_t call_ea, tinfo_t& out_tif);
 
-bool parse_callee_decl(const char* decl_text, tinfo_t& out_tif, qstring* out_name = nullptr);
+bool parse_callee_decl(const char* decl_text, tinfo_t& out_tif);
 
 bool get_call_arg_addrs(ea_t call_ea, eavec_t& out_addrs);
 

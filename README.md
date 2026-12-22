@@ -74,7 +74,7 @@ database you asked about.
 
 **Prefer to point the agent yourself?** The classic way works as it always has. In IDA's
 `idasql>` prompt type `.http start`. IDA prints `IDASQL HTTP server: http://127.0.0.1:8174` and
-copies the connection instructions to the clipboard. Then:
+copies a one-line connection note to the clipboard. Then:
 
 ```
 /idasql:connect Let's work with this database: http://127.0.0.1:8174
@@ -360,7 +360,7 @@ SELECT name, kind, printf('0x%X', addr) AS addr FROM grep WHERE pattern = 'Creat
 | `grep` | Find anything by name pattern |
 | `deep-links` | Clickable `ida://` answers (9.4+) |
 | `idapython` | Run IDAPython; query SQL from IDAPython |
-| `ui-context` | What's on screen and selected in IDA |
+| `look` | What's on screen and selected in IDA |
 | `debugger` | Breakpoints, patching, patch inventory |
 | `storage` | Key-value storage in the database |
 | `functions` | The SQL function catalog |
@@ -374,7 +374,7 @@ Try `/idasql:analysis what does this binary do?` or `/idasql:xrefs who calls Cre
 
 ```
 $ idasql --help
-idasql v0.0.21 - SQL interface to IDA databases
+idasql v0.0.22 - SQL interface to IDA databases
 Copyright (c) 2024-2026 Elias Bachaalany
 
 Usage: idasql -s <file> [-q <query>] [-f <file>] [-i] [--export <file>]
@@ -383,7 +383,7 @@ Options:
   -s <file>            IDA database (.idb/.i64) OR raw binary (.exe/.dll/firmware/etc.)
                        - raw binaries trigger fresh idalib analysis and string-list rebuild
                        - legacy 32-bit .idb files upgrade to .i64 and require an explicit reopen
-  --token <token>      Auth token for HTTP server mode (MCP has no auth)
+  --token <token>      Auth token for HTTP server mode: letters, digits, - . _ ~ (MCP has no auth)
   -q <sql>             Execute SQL query or semicolon-separated script
   -f <file>            Execute SQL from file
   -i                   Interactive REPL mode

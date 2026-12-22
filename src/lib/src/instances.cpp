@@ -11,7 +11,7 @@
 #include "../../common/cli_args.hpp"
 
 #include <xsql/json.hpp>
-#include <xsql/thinclient/clipboard.hpp>
+#include <xsql/thinclient/url_host.hpp>
 
 #include <algorithm>
 #include <chrono>

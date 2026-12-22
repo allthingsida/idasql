@@ -99,7 +99,7 @@ else()
     FetchContent_MakeAvailable(libxsql)
 endif()
 
-set(IDASQL_MIN_LIBXSQL_VERSION 1.0.27)
+set(IDASQL_MIN_LIBXSQL_VERSION 1.0.28)
 get_target_property(_idasql_xsql_real xsql::xsql ALIASED_TARGET)
 if(NOT _idasql_xsql_real)
     set(_idasql_xsql_real xsql::xsql)

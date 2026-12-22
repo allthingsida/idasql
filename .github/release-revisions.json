@@ -7,8 +7,8 @@
     },
     "libxsql": {
       "repository": "https://github.com/0xeb/libxsql.git",
-      "version": "1.0.27",
-      "sha": "a81aad43911ea3973c2aa6275df4111ac3e57d39"
+      "version": "1.0.28",
+      "sha": "9087100a26db2e914c815ac2a7e814da19e452f9"
     },
     "fastmcpp": {
       "repository": "https://github.com/0xeb/fastmcpp.git",

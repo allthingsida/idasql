@@ -9,8 +9,8 @@
 #include <functional>
 #include <string>
 
-#include <xsql/thinclient/clipboard.hpp>
 #include "binary_query.hpp"
+#include "connection_text.hpp"
 #include "idasql_version.hpp"
 
 namespace idasql {
@@ -174,8 +174,7 @@ inline CommandResult handle_command(
 #endif
                  "\n"
                  "HTTP Server:\n"
-                 "  .http                              Show status or start if not "
-                 "running\n"
+                 "  .http                              Show HTTP server status\n"
                  "  .http start [bindinterface] [port] Start HTTP server\n"
                  "  .http stop                         Stop HTTP server\n"
                  "  .http help                         Show HTTP help\n"
@@ -291,6 +290,10 @@ inline CommandResult handle_command(
                          "Usage: .http start [bindinterface] [port] [--token SECRET]";
                 return CommandResult::HANDLED;
             }
+            if (!token.empty() && !is_valid_auth_token(token)) {
+                output = invalid_auth_token_message();
+                return CommandResult::HANDLED;
+            }
 
             if (callbacks.http_start) {
                 output = callbacks.http_start(port, bind_addr, token);
@@ -306,14 +309,15 @@ inline CommandResult handle_command(
         } else if (subargs == "help") {
             const std::string example = idasql::format_query_curl_example("http://127.0.0.1:<port>");
             output = "HTTP Server Commands:\n"
-                     "  .http                              Show status, start if not "
-                     "running\n"
+                     "  .http                              Show HTTP server status\n"
                      "  .http start [bindinterface] [port] [--token SECRET]  Start "
                      "HTTP server\n"
                      "                                     (default: 127.0.0.1, "
                      "random port, no auth;\n"
                      "                                      --token requires "
-                     "Authorization: Bearer SECRET)\n"
+                     "Authorization: Bearer SECRET;\n"
+                     "                                      SECRET: letters, digits, "
+                     "- . _ ~)\n"
                      "  .http stop                         Stop HTTP server\n"
                      "  .http help                         Show this help\n"
                      "\n"
@@ -430,6 +434,8 @@ inline CommandResult handle_command(
                 } else if (service == "mcp" && !token.empty()) {
                     output = "Error: --token is only supported for the HTTP server "
                              "(MCP has no auth).";
+                } else if (!token.empty() && !is_valid_auth_token(token)) {
+                    output = invalid_auth_token_message();
                 } else if (callbacks.pin_set) {
                     output = callbacks.pin_set(service, bind_addr, port, token);
                 } else {

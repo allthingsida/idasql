@@ -59,11 +59,14 @@ public:
 
     const std::string& bind_addr() const { return bind_addr_; }
 
+    const std::string& auth_token() const { return auth_token_; }
+
     void set_interrupt_check(std::function<bool()> check);
 
 private:
     std::unique_ptr<xsql::thinclient::http_query_server> impl_;
     std::string bind_addr_{"127.0.0.1"};
+    std::string auth_token_;
     CancelCounter cancel_counter_ = std::make_shared<std::atomic<std::uint64_t>>(0);
 };
 

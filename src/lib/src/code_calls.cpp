@@ -220,10 +220,6 @@ GeneratorTableDef<DisasmCallInfo> define_disasm_calls() {
           [](DisasmCallInfo &row, xsql::FunctionArg val) -> bool {
             if (val.is_nochange())
               return true;
-            if (!decompiler::hexrays_available()) {
-              xsql::set_vtab_error("disasm_calls: cannot write callee_type: Hex-Rays decompiler is unavailable");
-              return false;
-            }
             const bool is_clear = val.is_null() || val.as_text().empty();
             if (is_clear) {
               if (!decompiler::clear_callee_tinfo_at(row.ea)) {
@@ -233,23 +229,31 @@ GeneratorTableDef<DisasmCallInfo> define_disasm_calls() {
               return true;
             }
             tinfo_t tif;
-            qstring callee_name;
             const std::string decl = val.as_text();
-            if (!decompiler::parse_callee_decl(decl.c_str(), tif, &callee_name)) {
+            if (!decompiler::parse_callee_decl(decl.c_str(), tif)) {
               xsql::set_vtab_error(
                   "disasm_calls: callee_type is not a function prototype IDA can parse: " + decl);
               return false;
             }
-            if (!decompiler::apply_callee_tinfo_at(row.ea, tif, callee_name.c_str())) {
-              qstring printed;
-              tif.print(&printed);
-              xsql::set_vtab_error("disasm_calls: IDA refused callee_type '" +
-                                   std::string(printed.c_str()) + "' at " + format_ea_hex(row.ea) +
+            const auto applied = decompiler::apply_callee_tinfo_at(row.ea, tif);
+            if (applied == decompiler::CalleeApplyResult::ok)
+              return true;
+            qstring printed;
+            tif.print(&printed);
+            const std::string where = "callee_type '" + std::string(printed.c_str()) + "' at " +
+                                      format_ea_hex(row.ea);
+            if (applied == decompiler::CalleeApplyResult::no_function) {
+              xsql::set_vtab_error("disasm_calls: " + where + ": the call is not inside a function");
+            } else if (applied == decompiler::CalleeApplyResult::refused) {
+              xsql::set_vtab_error("disasm_calls: IDA refused " + where +
                                    ": the prototype must fit the arguments this call passes "
                                    "(calling convention and stack arguments)");
-              return false;
+            } else {
+              xsql::set_vtab_error("disasm_calls: IDA accepted " + where +
+                                   " and marked the call's arguments, but could not store the "
+                                   "type on the call operand; set callee_type again or clear it");
             }
-            return true;
+            return false;
           })
       .row_lookup([](DisasmCallInfo &row, int64_t raw_rowid) -> bool {
         ea_t owner = BADADDR;

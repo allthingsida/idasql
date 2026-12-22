@@ -7,6 +7,7 @@
 #include "http_server.hpp"
 #include <idasql/runtime_settings.hpp>
 #include "binary_query.hpp"
+#include <xsql/thinclient/url_host.hpp>
 
 #include <cstdio>
 #include <sstream>
@@ -95,6 +96,7 @@ int IDAHTTPServer::start(int port, HTTPQueryCallback query_cb,
         impl_.reset();
         return -1;
     }
+    auth_token_ = auth_token;
     return started;
 }
 
@@ -107,6 +109,7 @@ void IDAHTTPServer::stop() {
         impl_->stop();
         impl_.reset();
     }
+    auth_token_.clear();
 }
 
 void IDAHTTPServer::abandon() {

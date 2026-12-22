@@ -217,9 +217,8 @@ cfuncptr_t decompile_for_read(ea_t ea, hexrays_failure_t* hf, int decomp_flags) 
     return idasql_decompile(ea, hf, decomp_flags);
 }
 
-bool parse_callee_decl(const char* decl_text, tinfo_t& out_tif, qstring* out_name) {
+bool parse_callee_decl(const char* decl_text, tinfo_t& out_tif) {
     out_tif.clear();
-    if (out_name != nullptr) out_name->clear();
     if (decl_text == nullptr || *decl_text == '\0') {
         return false;
     }
@@ -260,66 +259,45 @@ bool parse_callee_decl(const char* decl_text, tinfo_t& out_tif, qstring* out_nam
         }
     }
 
-    if (out_name != nullptr && parsed_name != "__idasql_callee") {
-        *out_name = parsed_name;
-    }
     return out_tif.is_func();
 }
 
-bool apply_callee_tinfo_at(ea_t call_ea, const tinfo_t& tif, const char* name) {
-    if (!hexrays_available()) return false;
-    if (call_ea == BADADDR || call_ea == 0) return false;
-    const ea_t f_start = idasql_func_start(call_ea);
-    if (f_start == BADADDR) return false;
-
-    const bool ok = apply_callee_tinfo(call_ea, tif);
-    if (ok) {
-        udcall_map_t udcalls;
-        restore_user_defined_calls(&udcalls, f_start);
-
-        udcall_t& udc = udcalls[call_ea];
-        udc.tif = tif;
-        qstring direct_name;
-        insn_t insn;
-        if (decode_insn(&insn, call_ea) > 0) {
-            for (int i = 0; i < UA_MAXOP; ++i) {
-                const op_t& op = insn.ops[i];
-                if (op.type == o_void) break;
-                if (op.type == o_near || op.type == o_far) {
-                    const ea_t target = get_first_fcref_from(call_ea);
-                    if (target != BADADDR) get_name(&direct_name, target);
-                    break;
-                }
-            }
+static void erase_legacy_udcall(ea_t f_start, ea_t call_ea) {
+    if (!hexrays_available() || f_start == BADADDR) return;
+    udcall_map_t udcalls;
+    if (restore_user_defined_calls(&udcalls, f_start)) {
+        auto it = udcalls.find(call_ea);
+        if (it != udcalls.end()) {
+            udcalls.erase(it);
+            save_user_defined_calls(f_start, udcalls);
         }
-        if (!direct_name.empty()) {
-            udc.name = direct_name.c_str();
-        } else {
-            udc.name = (name != nullptr && name[0] != '\0') ? name : "callee";
-        }
-        save_user_defined_calls(f_start, udcalls);
-
-        invalidate_decompiler_cache(call_ea);
     }
-    return ok;
+}
+
+CalleeApplyResult apply_callee_tinfo_at(ea_t call_ea, const tinfo_t& tif) {
+    if (call_ea == BADADDR || call_ea == 0) return CalleeApplyResult::no_function;
+    const ea_t f_start = idasql_func_start(call_ea);
+    if (f_start == BADADDR) return CalleeApplyResult::no_function;
+
+    if (!apply_callee_tinfo(call_ea, tif)) return CalleeApplyResult::refused;
+
+    if (!set_op_tinfo(call_ea, 0, &tif)) {
+        invalidate_decompiler_cache(call_ea);
+        return CalleeApplyResult::not_stored;
+    }
+
+    erase_legacy_udcall(f_start, call_ea);
+    invalidate_decompiler_cache(call_ea);
+    return CalleeApplyResult::ok;
 }
 
 bool clear_callee_tinfo_at(ea_t call_ea) {
-    if (!hexrays_available()) return false;
     if (call_ea == BADADDR || call_ea == 0) return false;
     const ea_t f_start = idasql_func_start(call_ea);
     if (f_start == BADADDR) return false;
 
     del_op_tinfo(call_ea, 0);
-
-    udcall_map_t udcalls;
-    restore_user_defined_calls(&udcalls, f_start);
-    auto it = udcalls.find(call_ea);
-    if (it != udcalls.end()) {
-        udcalls.erase(it);
-        save_user_defined_calls(f_start, udcalls);
-    }
-
+    erase_legacy_udcall(f_start, call_ea);
     invalidate_decompiler_cache(call_ea);
     return true;
 }

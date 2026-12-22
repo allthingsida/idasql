@@ -33,7 +33,10 @@
 #include <xsql/json.hpp>
 #include <xsql/query_script.hpp>
 #include <xsql/thinclient/server.hpp>
+#include <xsql/thinclient/url_host.hpp>
 #include "../common/http_server.hpp"
+#include "../common/connection_text.hpp"
+#include <xsql/thinclient/clipboard.hpp>
 #include "../common/http_format.hpp"
 #include "../common/idasql_commands.hpp"
 #include "../common/pin_commands.hpp"
@@ -300,8 +303,7 @@ static void run_repl(idasql::Database& db) {
                 std::cout.flush();
 
                 (void)xsql::thinclient::try_copy_text_to_clipboard_windows(
-                    xsql::thinclient::build_mcp_clipboard_payload(
-                        "idasql", g_mcp_server->bind_addr(), port));
+                    idasql::mcp_client_config(g_mcp_server->bind_addr(), port));
 
                 g_quit_requested.store(false);
                 auto old_handler = std::signal(SIGINT, signal_handler);
@@ -357,6 +359,9 @@ static void run_repl(idasql::Database& db) {
                 std::string auth_token = token;
                 idasql::autostart::apply_pin_fallback(
                     idasql::autostart::load().http, req_port, addr, &auth_token);
+                if (!auth_token.empty() && !idasql::is_valid_auth_token(auth_token)) {
+                    return std::string(idasql::invalid_auth_token_message()) + "\n";
+                }
 
                 idasql::HTTPQueryCallback sql_cb =
                     [&db](const std::string& sql, const xsql::ScriptOptions& options) {
@@ -376,9 +381,8 @@ static void run_repl(idasql::Database& db) {
                 std::cout.flush();
 
                 (void)xsql::thinclient::try_copy_text_to_clipboard_windows(
-                    xsql::thinclient::build_http_clipboard_payload(
-                        "idasql", g_repl_http_server->bind_addr(), port,
-                        idasql::default_binary_query(), auth_token));
+                    idasql::http_connection_line(
+                        g_repl_http_server->bind_addr(), port, auth_token));
 
                 g_quit_requested.store(false);
                 auto old_handler = std::signal(SIGINT, signal_handler);
@@ -994,8 +998,8 @@ static void print_usage() {
                  "and string-list rebuild\n"
               << "                       - legacy 32-bit .idb files upgrade to .i64 "
                  "and require an explicit reopen\n"
-              << "  --token <token>      Auth token for HTTP server mode (MCP has no "
-                 "auth)\n"
+              << "  --token <token>      Auth token for HTTP server mode: letters, "
+                 "digits, - . _ ~ (MCP has no auth)\n"
               << "  -q <sql>             Execute SQL query or semicolon-separated "
                  "script\n"
               << "  -f <file>            Execute SQL from file\n"
@@ -1156,6 +1160,10 @@ int main(int argc, char* argv[]) {
         }
     }
 
+    if (!auth_token.empty() && !idasql::is_valid_auth_token(auth_token)) {
+        std::cerr << idasql::invalid_auth_token_message() << "\n";
+        return 1;
+    }
     if (db_path.empty()) {
         std::cerr << "Error: Database path required (-s)\n\n";
         print_usage();

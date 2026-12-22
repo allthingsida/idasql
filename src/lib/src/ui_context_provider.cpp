@@ -68,6 +68,7 @@ struct ContextSourceData {
     bool focus = false;
 
     ea_t current_ea = BADADDR;
+    bool ea_from_main_viewer = false;
     TWidget* viewer = nullptr;
 
     bool have_chooser_rows = false;
@@ -274,6 +275,13 @@ static void merge_from_active_widget(ContextSourceData& source, TWidget* viewer)
 
     if (source.has_widget && !is_address_widget_type(source.widget_type)) {
         source.current_ea = BADADDR;
+        if (is_address_widget_type(get_widget_type(viewer))) {
+            const ea_t viewer_ea = get_screen_ea();
+            if (viewer_ea != BADADDR) {
+                source.current_ea = viewer_ea;
+                source.ea_from_main_viewer = true;
+            }
+        }
         return;
     }
 
@@ -721,7 +729,8 @@ static void populate_code_context_json(const ContextSourceData& source, xsql::js
     if (source.current_ea != BADADDR) {
         xsql::json code_context = {
             {"has_address", true},
-            {"addr", format_ea_hex(source.current_ea)}
+            {"addr", format_ea_hex(source.current_ea)},
+            {"source", source.ea_from_main_viewer ? "main_viewer" : "focused_widget"}
         };
 
         if (idasql_func_info_t current_func; idasql_func_info(source.current_ea, &current_func)) {
@@ -788,8 +797,11 @@ static xsql::json build_ui_context_json(const ContextSourceData& source, const C
     std::string mv_category = category;
     bool mv_is_custom_view = is_custom_view;
     bool mv_is_address = is_address;
+    std::string mv_title = source.have_title ? source.widget_title : std::string();
     if (source.viewer != nullptr) {
         const twidget_type_t vt = get_widget_type(source.viewer);
+        qstring viewer_title;
+        mv_title = get_widget_title(&viewer_title, source.viewer) ? viewer_title.c_str() : "";
         mv_type_id = static_cast<int>(vt);
         mv_type_name = widget_type_name_or_unknown(vt);
         mv_canonical_name = widget_canonical_name(vt);
@@ -822,7 +834,7 @@ static xsql::json build_ui_context_json(const ContextSourceData& source, const C
             {"type_name", mv_type_name},
             {"canonical_name", mv_canonical_name},
             {"category", mv_category},
-            {"title", source.have_title ? source.widget_title : std::string()},
+            {"title", mv_title},
             {"is_custom_view", mv_is_custom_view},
             {"is_address", mv_is_address}
         }},

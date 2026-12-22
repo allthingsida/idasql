@@ -76,8 +76,9 @@
 #include "../common/mcp_server.hpp"
 #endif
 
-#include "../common/binary_query.hpp"
 #include "../common/http_server.hpp"
+#include "../common/connection_text.hpp"
+#include <xsql/thinclient/clipboard.hpp>
 #include "../common/json_utils.hpp"
 #include "../common/sql_script.hpp"
 #include <xsql/query_script.hpp>
@@ -343,6 +344,7 @@ struct idasql_plugmod_t : public plugmod_t
                                  bool copy_to_clipboard = true)
     {
         if (mcp_server_->is_running()) {
+            if (copy_to_clipboard) copy_mcp_clipboard();
             return idasql::format_mcp_status(mcp_server_->port(), true, mcp_server_->bind_addr());
         }
 
@@ -365,12 +367,15 @@ struct idasql_plugmod_t : public plugmod_t
 
         idasql::instances::self().set_mcp(idasql::instances::mcp_url(mcp_server_->bind_addr(), port), false);
 
-        if (copy_to_clipboard)
-            (void)xsql::thinclient::try_copy_text_to_clipboard_windows(
-                xsql::thinclient::build_mcp_clipboard_payload(
-                    "idasql", mcp_server_->bind_addr(), port));
+        if (copy_to_clipboard) copy_mcp_clipboard();
 
         return idasql::format_mcp_info(port, mcp_server_->bind_addr());
+    }
+
+    void copy_mcp_clipboard()
+    {
+        (void)xsql::thinclient::try_copy_text_to_clipboard_windows(
+            idasql::mcp_client_config(mcp_server_->bind_addr(), mcp_server_->port()));
     }
 
     bool stop_mcp_server()
@@ -394,6 +399,7 @@ struct idasql_plugmod_t : public plugmod_t
                                   const std::string& token = "", bool copy_to_clipboard = true)
     {
         if (http_server_.is_running()) {
+            if (copy_to_clipboard) copy_http_clipboard();
             return idasql::format_http_status(http_server_.port(), true, http_server_.bind_addr());
         }
 
@@ -401,6 +407,9 @@ struct idasql_plugmod_t : public plugmod_t
         std::string auth_token = token;
         idasql::autostart::apply_pin_fallback(
             idasql::autostart::load().http, req_port, addr, &auth_token);
+        if (!auth_token.empty() && !idasql::is_valid_auth_token(auth_token)) {
+            return idasql::invalid_auth_token_message();
+        }
 
         idasql::HTTPQueryCallback sql_cb =
             [gate = gate_, counter = http_server_.cancel_counter()](
@@ -419,14 +428,17 @@ struct idasql_plugmod_t : public plugmod_t
         idasql::instances::self().set_http(idasql::instances::http_url(http_server_.bind_addr(), port),
                                            !auth_token.empty());
 
-        if (copy_to_clipboard)
-            (void)xsql::thinclient::try_copy_text_to_clipboard_windows(
-                xsql::thinclient::build_http_clipboard_payload(
-                    "idasql", http_server_.bind_addr(), port,
-                    idasql::default_binary_query(), auth_token));
+        if (copy_to_clipboard) copy_http_clipboard();
 
         return idasql::format_http_info(
             port, http_server_.bind_addr(), "Type '.http stop' to stop the server.");
+    }
+
+    void copy_http_clipboard()
+    {
+        (void)xsql::thinclient::try_copy_text_to_clipboard_windows(
+            idasql::http_connection_line(http_server_.bind_addr(), http_server_.port(),
+                                         http_server_.auth_token()));
     }
 
     static std::string remote_asker(const idasql::control::Request& req)
